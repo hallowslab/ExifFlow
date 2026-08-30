@@ -16,6 +16,7 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
+toml = "0.8"
 
 [dependencies]
 tauri = { version = "2", features = [] }
@@ -25,11 +26,13 @@ serde_json = "1"
 tokio = { version = "1", features = ["full"] }
 chrono = "0.4"
 dirs = "5"
+hostname = "0.4"
 rftps = { path = "../../rftps", features = ["include-pem-files"] }
+replicator = { package = "replicator-rs", path = "../../replicator-rs", optional = true }
 timekeeper = { path = "../../timekeeper-rs" }
 
 [features]
 default = ["replication", "bundled"]
 bundled = ["timekeeper/bundled"]
-replication = ["rftps/broker", "rftps/s3"]
+replication = ["dep:replicator"]
 

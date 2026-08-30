@@ -1,0 +1,8 @@
+[broker]
+url = "https://broker.example.com"
+# Optional. Empty (default) → derive device name from the OS hostname:
+device_name = ""
+# Optional override. Empty (default) means "use the bundled app cert":
+cert_path = ""
+broker_messages = true
+immutable_naming = true

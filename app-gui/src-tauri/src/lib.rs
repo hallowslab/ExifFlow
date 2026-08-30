@@ -5,14 +5,29 @@ use tauri::{Emitter, State};
 use timekeeper::{stats::Stats, Organizer};
 use tokio::sync::{oneshot, Mutex};
 
+#[cfg(feature = "replication")]
+use replicator::{
+    BrokerClient, BrokerConfig, BackgroundJobConfig, Consumer, ReplicationStore, ReplicatorEvent,
+    generate_device_key,
+};
+
+use rftps::event::{EventBus, FtpEvent};
+use rftps::RecordStore as FtpRecordStore;
+
 mod backup;
 use backup::{BackupManager, DeduplicationMethod};
+
+// Compile-time broker defaults injected by build.rs from build.toml.
+#[cfg(feature = "replication")]
+include!(concat!(env!("OUT_DIR"), "/broker_defaults.rs"));
 
 // App State
 struct AppState {
     ftp_stop_tx: Mutex<Option<oneshot::Sender<()>>>,
+    replicator_stop_tx: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     organizer_running: Mutex<bool>,
     organizer_terminate: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
+    expose_broker_settings: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -38,14 +53,123 @@ struct FtpConfig {
 }
 
 #[cfg(feature = "replication")]
+fn data_dir() -> std::path::PathBuf {
+    dirs::data_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("ExifFlow")
+}
+
+#[cfg(feature = "replication")]
+fn replication_db_path() -> std::path::PathBuf {
+    data_dir().join("replication.db")
+}
+
+#[cfg(feature = "replication")]
+fn device_key_path() -> std::path::PathBuf {
+    data_dir().join("device.key")
+}
+
+#[cfg(feature = "replication")]
+fn load_device_key() -> Option<String> {
+    std::fs::read_to_string(device_key_path())
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+#[cfg(feature = "replication")]
+fn save_device_key(k: &str) {
+    let dir = data_dir();
+    let _ = std::fs::create_dir_all(&dir);
+    let _ = std::fs::write(dir.join("device.key"), k);
+}
+
+/// user-provided (non-empty) wins; else persisted; else generate + persist.
+#[cfg(feature = "replication")]
+fn resolve_device_key(user: Option<&str>) -> String {
+    if let Some(k) = user.map(str::trim).filter(|s| !s.is_empty()) {
+        save_device_key(k);
+        return k.to_string();
+    }
+    if let Some(k) = load_device_key() {
+        return k;
+    }
+    let k = generate_device_key();
+    save_device_key(&k);
+    k
+}
+
+#[cfg(feature = "replication")]
+fn effective_broker_url(cfg_url: Option<&str>) -> Option<String> {
+    cfg_url
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let d = BROKER_URL.trim();
+            if d.is_empty() {
+                None
+            } else {
+                Some(d.to_string())
+            }
+        })
+}
+
+#[cfg(feature = "replication")]
+fn effective_device_name(cfg_name: Option<&str>) -> String {
+    cfg_name
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let d = BROKER_DEVICE_NAME.trim();
+            if d.is_empty() {
+                None
+            } else {
+                Some(d.to_string())
+            }
+        })
+        .unwrap_or_else(|| {
+            hostname::get()
+                .ok()
+                .and_then(|h| h.into_string().ok())
+                .filter(|h| !h.is_empty())
+                .unwrap_or_else(|| "exifflow".into())
+        })
+}
+
+#[cfg(feature = "replication")]
+fn effective_broker_cert_path(cfg_cert: Option<&str>) -> Option<String> {
+    cfg_cert
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            let d = BROKER_CERT_PATH.trim();
+            if d.is_empty() {
+                None
+            } else {
+                Some(d.to_string())
+            }
+        })
+}
+
+#[cfg(feature = "replication")]
+fn effective_broker_messages(cfg_messages: Option<bool>) -> bool {
+    cfg_messages.unwrap_or(BROKER_MESSAGES)
+}
+
+#[cfg(feature = "replication")]
+fn effective_immutable_naming(cfg_immutable: Option<bool>) -> bool {
+    cfg_immutable.unwrap_or(BROKER_IMMUTABLE_NAMING)
+}
+
+#[cfg(feature = "replication")]
 fn load_broker_ca_cert(custom_path: Option<&str>) -> Option<String> {
     let cert_path = if let Some(path) = custom_path {
         std::path::PathBuf::from(path)
     } else {
-        let mut path = dirs::data_dir()?;
-        path.push("ExifFlow");
-        path.push("cert.pem");
-        path
+        data_dir().join("cert.pem")
     };
 
     if cert_path.exists() {
@@ -118,58 +242,92 @@ async fn start_ftp_server(
         key_pem: None,
         passive_ports: None,
         external_ip: None,
-        config: None,
+        record_store: None,
     };
 
     let server = FtpServer::new(args).map_err(|e| e.to_string())?;
-    let (_, _, actual_password) = server.config();
 
+    // Event bus for FTP activity + record store for the replicator
+    let bus = EventBus::new();
     #[cfg(feature = "replication")]
-    let bus = rftps::event::EventBus::new();
+    let server = {
+        let store = FtpRecordStore::open(&replication_db_path())
+            .map_err(|e| format!("Failed to open record store: {}", e))?;
+        server.with_event_bus(bus.clone()).with_record_store(store)
+    };
+    #[cfg(not(feature = "replication"))]
+    let server = server.with_event_bus(bus.clone());
 
-    // Wire broker replication if configured
     #[cfg(feature = "replication")]
     let mut generated_broker_key = None;
+
+    // Wire broker replication (replicator consumer) if a broker URL resolves
     #[cfg(feature = "replication")]
-    let mut server = server.with_event_bus(bus.clone());
+    let mut replicator_stop_tx = None;
     #[cfg(feature = "replication")]
-    if let Some(ref url) = config.broker_url {
-        let url = url.trim();
-        if url.is_empty() {
-            // Broker URL empty -> no broker configured, run plain FTP server
-        } else {
-        let device_key = match config.broker_device_key.clone() {
-            Some(k) if !k.trim().is_empty() => k.trim().to_string(),
-            _ => {
-                let k = rftps::background::broker::generate_device_key();
-                generated_broker_key = Some(k.clone());
-                k
-            }
-        };
-        let device_name = config
-            .broker_device_name
-            .clone()
-            .filter(|n| !n.trim().is_empty())
-            .unwrap_or_else(|| "exifflow".into());
-        let broker_cfg = rftps::background::BrokerConfig {
-            url: url.into(),
-            device_key,
+    if let Some(url) = effective_broker_url(config.broker_url.as_deref()) {
+        let device_key = resolve_device_key(config.broker_device_key.as_deref());
+        let device_name = effective_device_name(config.broker_device_name.as_deref());
+        let broker_cfg = BrokerConfig {
+            url: url.clone(),
+            device_key: device_key.clone(),
             device_name,
             approval_timeout_secs: 1800,
             ca_cert: None,
-            ca_cert_pem: load_broker_ca_cert(config.broker_cert_path.as_deref()),
+            ca_cert_pem: load_broker_ca_cert(
+                effective_broker_cert_path(config.broker_cert_path.as_deref()).as_deref(),
+            ),
             danger_disable_cert_verify: false,
-            broker_messages: config.broker_messages.unwrap_or(true),
-            immutable_naming: config.immutable_naming.unwrap_or(false),
+            broker_messages: effective_broker_messages(config.broker_messages),
+            immutable_naming: effective_immutable_naming(config.immutable_naming),
         };
-        let bg_config = rftps::background::BackgroundJobConfig {
+        let bg_config = BackgroundJobConfig {
             enabled: true,
             broker: Some(broker_cfg),
             ..Default::default()
         };
-        server = server.with_background_config(bg_config);
+
+        let store = ReplicationStore::open(&replication_db_path())
+            .map_err(|e| format!("Failed to open replication store: {}", e))?;
+
+        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<ReplicatorEvent>();
+        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+
+        let consumer = Consumer::new(&bg_config, store, Some(ev_tx));
+        let consumer_window = window.clone();
+        tokio::spawn(async move {
+            consumer.run(stop_rx).await;
+            let _ = consumer_window;
+        });
+
+        let broker_window = window.clone();
+        tokio::spawn(async move {
+            while let Some(event) = ev_rx.recv().await {
+                match event {
+                    ReplicatorEvent::BrokerStatus { status, message } => {
+                        let _ = broker_window.emit(
+                            "broker-status",
+                            serde_json::json!({ "status": status, "message": message }),
+                        );
+                    }
+                    ReplicatorEvent::Replication { path, ok, error } => {
+                        let _ = broker_window.emit(
+                            "replication",
+                            serde_json::json!({ "path": path, "ok": ok, "error": error }),
+                        );
+                    }
+                }
+            }
+        });
+
+        replicator_stop_tx = Some(stop_tx);
+
+        if config.broker_device_key.as_ref().map_or(true, |k| k.trim().is_empty()) {
+            generated_broker_key = Some(device_key);
         }
     }
+    #[cfg(feature = "replication")]
+    *state.replicator_stop_tx.lock().await = replicator_stop_tx;
 
     // Resolve local address for display
     let local_socket =
@@ -184,59 +342,36 @@ async fn start_ftp_server(
     let (tx, rx) = oneshot::channel();
     *stop_tx_lock = Some(tx);
 
-    #[cfg(feature = "replication")]
     {
         let (_, mut event_rx) = bus.subscribe();
-
         let window_handle = window.clone();
         tokio::spawn(async move {
             while let Some(event) = event_rx.recv().await {
-                match &event {
-                    rftps::event::FtpEvent::BrokerStatus { status, message } => {
-                        let _ = window_handle.emit(
-                            "broker-status",
-                            serde_json::json!({ "status": status, "message": message }),
-                        );
+                let msg = match event {
+                    FtpEvent::LoggedIn { username } => format!("User {} logged in", username),
+                    FtpEvent::LoggedOut { username } => format!("User {} logged out", username),
+                    FtpEvent::FileUploaded { username, path, .. } => {
+                        format!("User {} uploaded file {}", username, path)
                     }
-                    rftps::event::FtpEvent::Replication { path, ok, error } => {
-                        let _ = window_handle.emit(
-                            "replication",
-                            serde_json::json!({ "path": path, "ok": ok, "error": error }),
-                        );
+                    FtpEvent::FileDownloaded { username, path } => {
+                        format!("User {} downloaded file {}", username, path)
                     }
-                    other => {
-                        let msg = match other {
-                            rftps::event::FtpEvent::LoggedIn { username } => {
-                                format!("User {} logged in", username)
-                            }
-                            rftps::event::FtpEvent::LoggedOut { username } => {
-                                format!("User {} logged out", username)
-                            }
-                            rftps::event::FtpEvent::FileUploaded { username, path, .. } => {
-                                format!("User {} uploaded file {}", username, path)
-                            }
-                            rftps::event::FtpEvent::FileDownloaded { username, path } => {
-                                format!("User {} downloaded file {}", username, path)
-                            }
-                            rftps::event::FtpEvent::DirCreated { username, path } => {
-                                format!("User {} created directory {}", username, path)
-                            }
-                            rftps::event::FtpEvent::DirRemoved { username, path } => {
-                                format!("User {} removed directory {}", username, path)
-                            }
-                            rftps::event::FtpEvent::Renamed { username, from, to } => {
-                                format!("User {} renamed {} to {}", username, from, to)
-                            }
-                            rftps::event::FtpEvent::Deleted { username, path } => {
-                                format!("User {} deleted {}", username, path)
-                            }
-                            rftps::event::FtpEvent::BrokerStatus { .. } => unreachable!(),
-                            rftps::event::FtpEvent::Replication { .. } => unreachable!(),
-                        };
-                        let _ =
-                            window_handle.emit("ftp-event", serde_json::json!({ "message": msg }));
+                    FtpEvent::DirCreated { username, path } => {
+                        format!("User {} created directory {}", username, path)
                     }
-                }
+                    FtpEvent::DirRemoved { username, path } => {
+                        format!("User {} removed directory {}", username, path)
+                    }
+                    FtpEvent::Renamed { username, from, to } => {
+                        format!("User {} renamed {} to {}", username, from, to)
+                    }
+                    FtpEvent::Deleted { username, path } => {
+                        format!("User {} deleted {}", username, path)
+                    }
+                    FtpEvent::BrokerStatus { .. } => continue,
+                    FtpEvent::Replication { .. } => continue,
+                };
+                let _ = window_handle.emit("ftp-event", serde_json::json!({ "message": msg }));
             }
         });
     }
@@ -268,31 +403,23 @@ async fn register_broker_device(
     broker_cert_path: Option<String>,
     immutable_naming: Option<bool>,
 ) -> Result<RegisterBrokerResponse, String> {
-    let url = broker_url.trim();
-    if url.is_empty() {
-        return Err("broker url is empty".into());
-    }
-    let key = match device_key {
-        Some(k) if !k.trim().is_empty() => k.trim().to_string(),
-        _ => rftps::background::broker::generate_device_key(),
-    };
-    let name = if device_name.trim().is_empty() {
-        "exifflow".to_string()
-    } else {
-        device_name.trim().to_string()
-    };
-    let config = rftps::background::BrokerConfig {
+    let url = effective_broker_url(Some(&broker_url)).ok_or("broker url is empty".into())?;
+    let key = resolve_device_key(device_key.as_deref());
+    let name = effective_device_name(Some(&device_name));
+    let config = BrokerConfig {
         url: url.into(),
         device_key: key.clone(),
         device_name: name,
         approval_timeout_secs: 30,
         ca_cert: None,
-        ca_cert_pem: load_broker_ca_cert(broker_cert_path.as_deref()),
+        ca_cert_pem: load_broker_ca_cert(
+            effective_broker_cert_path(broker_cert_path.as_deref()).as_deref(),
+        ),
         danger_disable_cert_verify: false,
         broker_messages: true,
-        immutable_naming: immutable_naming.unwrap_or(false),
+        immutable_naming: immutable_naming.unwrap_or(BROKER_IMMUTABLE_NAMING),
     };
-    let client = rftps::background::broker::BrokerClient::new(&config).map_err(|e| e.to_string())?;
+    let client = BrokerClient::new(&config).map_err(|e| e.to_string())?;
     client.register().await.map_err(|e| e.to_string())?;
 
     match client.wait_for_approval().await {
@@ -308,7 +435,7 @@ async fn register_broker_device(
                 device_key: key,
             })
         }
-        Err(e) if matches!(e, rftps::background::broker::BrokerError::PendingApproval) => {
+        Err(e) if matches!(e, replicator::BrokerError::PendingApproval) => {
             Ok(RegisterBrokerResponse {
                 status: "pending".into(),
                 message: Some("device registered — approve it in the broker dashboard".into()),
@@ -324,7 +451,8 @@ async fn register_broker_device(
 }
 
 #[tauri::command]
-async fn get_server_info() -> Result<StartFtpResponse, String> {    let local_socket = rftps::resolve_local_ip().map_err(|e| e.to_string())?;
+async fn get_server_info() -> Result<StartFtpResponse, String> {
+    let local_socket = rftps::resolve_local_ip().map_err(|e| e.to_string())?;
     Ok(StartFtpResponse {
         message: "Server address resolved".into(),
         password: None,
@@ -335,7 +463,17 @@ async fn get_server_info() -> Result<StartFtpResponse, String> {    let local_so
 }
 
 #[tauri::command]
+async fn broker_settings_exposed(state: State<'_, AppState>) -> bool {
+    state.expose_broker_settings
+}
+
+#[tauri::command]
 async fn stop_ftp_server(state: State<'_, AppState>) -> Result<String, String> {
+    let mut replicator_lock = state.replicator_stop_tx.lock().await;
+    if let Some(tx) = replicator_lock.take() {
+        let _ = tx.send(true);
+    }
+
     let mut stop_tx_lock = state.ftp_stop_tx.lock().await;
     if let Some(tx) = stop_tx_lock.take() {
         let _ = tx.send(());
@@ -388,10 +526,10 @@ async fn run_organization(
 
     let stats = Arc::new(Stats::new());
     let terminate_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    
+
     // Store terminate flag for stop command
     *state.organizer_terminate.lock().await = Some(Arc::clone(&terminate_flag));
-    
+
     let (done_tx, mut done_rx) = tokio::sync::oneshot::channel::<()>();
 
     // Spawn progress monitor
@@ -480,18 +618,22 @@ async fn run_backup(source: String, destination: String, dedupe: String) -> Resu
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let expose_broker_settings = std::env::args().any(|a| a == "--expose-broker-settings");
+
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .manage(AppState {
             ftp_stop_tx: Mutex::new(None),
+            replicator_stop_tx: Mutex::new(None),
             organizer_running: Mutex::new(false),
             organizer_terminate: Mutex::new(None),
+            expose_broker_settings,
         })
         .setup(|app| {
             let app_data_dir = dirs::data_dir()
                 .map(|d| d.join("ExifFlow"))
                 .unwrap_or_else(|| std::path::PathBuf::from("."));
-            
+
             if let Err(e) = std::fs::create_dir_all(&app_data_dir) {
                 eprintln!("Failed to create app data directory: {}", e);
                 return Ok(());
@@ -523,6 +665,7 @@ pub fn run() {
         stop_ftp_server,
         get_server_info,
         register_broker_device,
+        broker_settings_exposed,
         run_organization,
         stop_organization,
         run_backup
@@ -532,6 +675,7 @@ pub fn run() {
         start_ftp_server,
         stop_ftp_server,
         get_server_info,
+        broker_settings_exposed,
         run_organization,
         stop_organization,
         run_backup

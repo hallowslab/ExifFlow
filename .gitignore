@@ -25,9 +25,11 @@ target
 
 rftps/
 timekeeper-rs/
+replicator-rs/
 access-broker/
 deploy/
 docs/notes/
+build.toml
 
 # rust-doctor
 .rust-doctor-cache.json

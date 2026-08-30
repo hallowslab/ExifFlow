@@ -3,6 +3,7 @@ members = [
     "app-gui/src-tauri",
     "rftps",
     "timekeeper-rs",
+    "replicator-rs",
 ]
 resolver = "2"
 

@@ -54,6 +54,8 @@ function App() {
   const [ftpStatus, setFtpStatus] = useState('offline');
   const [brokerStatus, setBrokerStatus] = useState('idle');
   const [brokerSupported, setBrokerSupported] = useState(true);
+  const [brokerSettingsExposed, setBrokerSettingsExposed] = useState(false);
+  const [brokerOverride, setBrokerOverride] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
   const [isOrganizing, setIsOrganizing] = useState(false);
   const [logs, setLogs] = useState([]);
@@ -186,6 +188,9 @@ function App() {
       setBrokerSupported(res.broker_supported !== false);
     }).catch(() => { });
 
+    // Broker settings are only exposed when the app was launched with the flag
+    invoke('broker_settings_exposed').then(setBrokerSettingsExposed).catch(() => { });
+
     return () => {
       unlistenOrg.then((fn) => fn());
       unlistenFtp.then((fn) => fn());
@@ -237,12 +242,12 @@ function App() {
       const res = await invoke('start_ftp_server', {
         config: {
           ...ftpConfig,
-          broker_url: appSettings.ftp.brokerUrl || null,
-          broker_device_name: appSettings.ftp.brokerDeviceName,
-          broker_device_key: appSettings.ftp.brokerDeviceKey,
-          broker_messages: appSettings.ftp.brokerMessages,
-          broker_cert_path: appSettings.ftp.brokerCertPath || null,
-          immutable_naming: appSettings.ftp.immutableNaming
+          broker_url: brokerOverride ? (appSettings.ftp.brokerUrl || null) : null,
+          broker_device_name: brokerOverride ? appSettings.ftp.brokerDeviceName : null,
+          broker_device_key: brokerOverride ? appSettings.ftp.brokerDeviceKey : null,
+          broker_messages: brokerOverride ? appSettings.ftp.brokerMessages : null,
+          broker_cert_path: brokerOverride ? (appSettings.ftp.brokerCertPath || null) : null,
+          immutable_naming: brokerOverride ? appSettings.ftp.immutableNaming : null
         }
       });
       setFtpStatus('online');
@@ -588,12 +593,23 @@ function App() {
               </div>
             </SettingsGroup>
 
-            {brokerSupported && (
+            {brokerSupported && brokerSettingsExposed && (
             <SettingsGroup title="Broker Settings">
+              <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <input
+                  type="checkbox"
+                  style={{ width: 'auto' }}
+                  checked={brokerOverride}
+                  onChange={(e) => setBrokerOverride(e.target.checked)}
+                />
+                <label style={{ marginBottom: 0 }}>Override shipped defaults</label>
+              </div>
+
               <div className="form-group">
                 <label>Broker URL</label>
                 <input
                   value={appSettings.ftp.brokerUrl}
+                  disabled={!brokerOverride}
                   onChange={(e) => updateAppSettings('ftp', 'brokerUrl', e.target.value)}
                   placeholder="e.g. http://127.0.0.1:8700"
                 />
@@ -604,6 +620,7 @@ function App() {
                   <label>Device Name</label>
                   <input
                     value={appSettings.ftp.brokerDeviceName}
+                    disabled={!brokerOverride}
                     onChange={(e) => updateAppSettings('ftp', 'brokerDeviceName', e.target.value)}
                     placeholder="e.g. studio-pc"
                   />
@@ -612,6 +629,7 @@ function App() {
                   <label>Device Key (auto-generated if empty)</label>
                   <input
                     value={appSettings.ftp.brokerDeviceKey}
+                    disabled={!brokerOverride}
                     onChange={(e) => updateAppSettings('ftp', 'brokerDeviceKey', e.target.value)}
                     placeholder="hex seed from `rftps broker keygen`"
                   />
@@ -622,6 +640,7 @@ function App() {
                 <label>Broker Certificate Path (optional - uses bundled cert if empty)</label>
                 <input
                   value={appSettings.ftp.brokerCertPath}
+                  disabled={!brokerOverride}
                   onChange={(e) => updateAppSettings('ftp', 'brokerCertPath', e.target.value)}
                   placeholder="e.g. C:/ExifFlow/cert.pem"
                 />
@@ -631,6 +650,7 @@ function App() {
                 <label className="checkbox-label">
                   <input
                     type="checkbox"
+                    disabled={!brokerOverride}
                     checked={appSettings.ftp.immutableNaming}
                     onChange={(e) => updateAppSettings('ftp', 'immutableNaming', e.target.checked)}
                   />
@@ -665,22 +685,21 @@ function App() {
                 Registers the device at the broker and waits (up to 30s) for approval.
               </p>
 
-              { isPowerUser && (
-                  <div className="form-group" style={{ marginTop: '14px' }}>
-                    <label>
-                      <input
-                        type="checkbox"
-                        style={{ width: 'auto' }}
-                        checked={appSettings.ftp.brokerMessages}
-                        onChange={(e) => updateAppSettings('ftp', 'brokerMessages', e.target.checked)}
-                      />
-                      <text style={{ marginLeft: '8px' }}>Print broker messages</text>
-                    </label>
-                    <p className="hint" style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginTop: '6px' }}>
-                      Prints broker status and per-file replication results (success or failure) to the log console. Off = no broker messages.
-                    </p>
-                  </div>
-              )}
+              <div className="form-group" style={{ marginTop: '14px' }}>
+                <label>
+                  <input
+                    type="checkbox"
+                    style={{ width: 'auto' }}
+                    disabled={!brokerOverride}
+                    checked={appSettings.ftp.brokerMessages}
+                    onChange={(e) => updateAppSettings('ftp', 'brokerMessages', e.target.checked)}
+                  />
+                  <text style={{ marginLeft: '8px' }}>Print broker messages</text>
+                </label>
+                <p className="hint" style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginTop: '6px' }}>
+                  Prints broker status and per-file replication results (success or failure) to the log console. Off = no broker messages.
+                </p>
+              </div>
             </SettingsGroup>
             )}
 
