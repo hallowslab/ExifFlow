@@ -1,7 +1,7 @@
 use rftps::{config::Args as FtpArgs, FtpServer};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use tauri::{Emitter, State};
+use tauri::{Emitter, Manager, State};
 use timekeeper::{stats::Stats, Organizer};
 use tokio::sync::{oneshot, Mutex};
 
@@ -12,6 +12,7 @@ use replicator::{
 };
 
 use rftps::event::{EventBus, FtpEvent};
+#[cfg(feature = "replication")]
 use rftps::RecordStore as FtpRecordStore;
 
 mod backup;
@@ -24,7 +25,7 @@ include!(concat!(env!("OUT_DIR"), "/broker_defaults.rs"));
 // App State
 struct AppState {
     ftp_stop_tx: Mutex<Option<oneshot::Sender<()>>>,
-    replicator_stop_tx: Mutex<Option<tokio::sync::watch::Sender<bool>>>,
+    replicator_stop_tx: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     organizer_running: Mutex<bool>,
     organizer_terminate: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
     expose_broker_settings: bool,
@@ -179,6 +180,66 @@ fn load_broker_ca_cert(custom_path: Option<&str>) -> Option<String> {
     }
 }
 
+#[cfg(feature = "replication")]
+fn resolve_default_broker_config() -> Option<BrokerConfig> {
+    let url = effective_broker_url(None)?;
+    Some(BrokerConfig {
+        url,
+        device_key: resolve_device_key(None),
+        device_name: effective_device_name(None),
+        approval_timeout_secs: 1800,
+        ca_cert: None,
+        ca_cert_pem: load_broker_ca_cert(effective_broker_cert_path(None).as_deref()),
+        danger_disable_cert_verify: false,
+        broker_messages: BROKER_MESSAGES,
+        immutable_naming: BROKER_IMMUTABLE_NAMING,
+    })
+}
+
+#[cfg(feature = "replication")]
+fn spawn_replicator(
+    app: tauri::AppHandle,
+    broker_cfg: BrokerConfig,
+) -> Result<tokio::sync::watch::Sender<bool>, String> {
+    let bg_config = BackgroundJobConfig {
+        enabled: true,
+        broker: Some(broker_cfg),
+        ..Default::default()
+    };
+    let store = ReplicationStore::open(&replication_db_path())
+        .map_err(|e| format!("Failed to open replication store: {}", e))?;
+
+    let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<ReplicatorEvent>();
+    let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
+
+    let consumer = Consumer::new(&bg_config, store, Some(ev_tx));
+    tauri::async_runtime::spawn(async move {
+        consumer.run(stop_rx).await;
+    });
+
+    let broker_app = app;
+    tauri::async_runtime::spawn(async move {
+        while let Some(event) = ev_rx.recv().await {
+            match event {
+                ReplicatorEvent::BrokerStatus { status, message } => {
+                    let _ = broker_app.emit(
+                        "broker-status",
+                        serde_json::json!({ "status": status, "message": message }),
+                    );
+                }
+                ReplicatorEvent::Replication { path, ok, error } => {
+                    let _ = broker_app.emit(
+                        "replication",
+                        serde_json::json!({ "path": path, "ok": ok, "error": error }),
+                    );
+                }
+            }
+        }
+    });
+
+    Ok(stop_tx)
+}
+
 #[derive(Serialize)]
 struct StartFtpResponse {
     message: String,
@@ -261,17 +322,25 @@ async fn start_ftp_server(
     #[cfg(feature = "replication")]
     let mut generated_broker_key = None;
 
-    // Wire broker replication (replicator consumer) if a broker URL resolves
+    // If the user overrode broker settings, restart the replicator with them.
+    // Otherwise the launch-time replicator (baked defaults) keeps running.
     #[cfg(feature = "replication")]
-    let mut replicator_stop_tx = None;
-    #[cfg(feature = "replication")]
-    if let Some(url) = effective_broker_url(config.broker_url.as_deref()) {
+    if config
+        .broker_url
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|s| !s.is_empty())
+    {
+        let new_key = config
+            .broker_device_key
+            .as_ref()
+            .map_or(true, |k| k.trim().is_empty())
+            && load_device_key().is_none();
         let device_key = resolve_device_key(config.broker_device_key.as_deref());
-        let device_name = effective_device_name(config.broker_device_name.as_deref());
         let broker_cfg = BrokerConfig {
-            url: url.clone(),
+            url: effective_broker_url(config.broker_url.as_deref()).unwrap_or_default(),
             device_key: device_key.clone(),
-            device_name,
+            device_name: effective_device_name(config.broker_device_name.as_deref()),
             approval_timeout_secs: 1800,
             ca_cert: None,
             ca_cert_pem: load_broker_ca_cert(
@@ -281,53 +350,21 @@ async fn start_ftp_server(
             broker_messages: effective_broker_messages(config.broker_messages),
             immutable_naming: effective_immutable_naming(config.immutable_naming),
         };
-        let bg_config = BackgroundJobConfig {
-            enabled: true,
-            broker: Some(broker_cfg),
-            ..Default::default()
-        };
 
-        let store = ReplicationStore::open(&replication_db_path())
-            .map_err(|e| format!("Failed to open replication store: {}", e))?;
-
-        let (ev_tx, mut ev_rx) = tokio::sync::mpsc::unbounded_channel::<ReplicatorEvent>();
-        let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
-
-        let consumer = Consumer::new(&bg_config, store, Some(ev_tx));
-        let consumer_window = window.clone();
-        tokio::spawn(async move {
-            consumer.run(stop_rx).await;
-            let _ = consumer_window;
-        });
-
-        let broker_window = window.clone();
-        tokio::spawn(async move {
-            while let Some(event) = ev_rx.recv().await {
-                match event {
-                    ReplicatorEvent::BrokerStatus { status, message } => {
-                        let _ = broker_window.emit(
-                            "broker-status",
-                            serde_json::json!({ "status": status, "message": message }),
-                        );
-                    }
-                    ReplicatorEvent::Replication { path, ok, error } => {
-                        let _ = broker_window.emit(
-                            "replication",
-                            serde_json::json!({ "path": path, "ok": ok, "error": error }),
-                        );
-                    }
-                }
+        if let Some(old) = state.replicator_stop_tx.lock().unwrap().take() {
+            let _ = old.send(true);
+        }
+        match spawn_replicator(window.app_handle().clone(), broker_cfg) {
+            Ok(stop_tx) => {
+                *state.replicator_stop_tx.lock().unwrap() = Some(stop_tx);
             }
-        });
+            Err(e) => eprintln!("[Replicator] failed to start: {}", e),
+        }
 
-        replicator_stop_tx = Some(stop_tx);
-
-        if config.broker_device_key.as_ref().map_or(true, |k| k.trim().is_empty()) {
+        if new_key {
             generated_broker_key = Some(device_key);
         }
     }
-    #[cfg(feature = "replication")]
-    *state.replicator_stop_tx.lock().await = replicator_stop_tx;
 
     // Resolve local address for display
     let local_socket =
@@ -403,7 +440,8 @@ async fn register_broker_device(
     broker_cert_path: Option<String>,
     immutable_naming: Option<bool>,
 ) -> Result<RegisterBrokerResponse, String> {
-    let url = effective_broker_url(Some(&broker_url)).ok_or("broker url is empty".into())?;
+    let url = effective_broker_url(Some(&broker_url))
+        .ok_or_else(|| "broker url is empty".to_string())?;
     let key = resolve_device_key(device_key.as_deref());
     let name = effective_device_name(Some(&device_name));
     let config = BrokerConfig {
@@ -463,17 +501,28 @@ async fn get_server_info() -> Result<StartFtpResponse, String> {
 }
 
 #[tauri::command]
-async fn broker_settings_exposed(state: State<'_, AppState>) -> bool {
+fn broker_settings_exposed(state: State<'_, AppState>) -> bool {
     state.expose_broker_settings
+}
+
+#[cfg(feature = "replication")]
+#[derive(Serialize)]
+struct BrokerDefaultsResponse {
+    broker_messages: bool,
+    immutable_naming: bool,
+}
+
+#[cfg(feature = "replication")]
+#[tauri::command]
+fn get_broker_defaults() -> BrokerDefaultsResponse {
+    BrokerDefaultsResponse {
+        broker_messages: BROKER_MESSAGES,
+        immutable_naming: BROKER_IMMUTABLE_NAMING,
+    }
 }
 
 #[tauri::command]
 async fn stop_ftp_server(state: State<'_, AppState>) -> Result<String, String> {
-    let mut replicator_lock = state.replicator_stop_tx.lock().await;
-    if let Some(tx) = replicator_lock.take() {
-        let _ = tx.send(true);
-    }
-
     let mut stop_tx_lock = state.ftp_stop_tx.lock().await;
     if let Some(tx) = stop_tx_lock.take() {
         let _ = tx.send(());
@@ -624,7 +673,7 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .manage(AppState {
             ftp_stop_tx: Mutex::new(None),
-            replicator_stop_tx: Mutex::new(None),
+            replicator_stop_tx: std::sync::Mutex::new(None),
             organizer_running: Mutex::new(false),
             organizer_terminate: Mutex::new(None),
             expose_broker_settings,
@@ -656,6 +705,19 @@ pub fn run() {
                 }
             }
 
+            #[cfg(feature = "replication")]
+            {
+                if let Some(broker_cfg) = resolve_default_broker_config() {
+                    match spawn_replicator(app.handle().clone(), broker_cfg) {
+                        Ok(stop_tx) => {
+                            *app.state::<AppState>().replicator_stop_tx.lock().unwrap() =
+                                Some(stop_tx);
+                        }
+                        Err(e) => eprintln!("[Replicator] failed to start: {}", e),
+                    }
+                }
+            }
+
             Ok(())
         });
 
@@ -666,6 +728,7 @@ pub fn run() {
         get_server_info,
         register_broker_device,
         broker_settings_exposed,
+        get_broker_defaults,
         run_organization,
         stop_organization,
         run_backup

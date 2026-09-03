@@ -56,6 +56,7 @@ function App() {
   const [brokerSupported, setBrokerSupported] = useState(true);
   const [brokerSettingsExposed, setBrokerSettingsExposed] = useState(false);
   const [brokerOverride, setBrokerOverride] = useState(false);
+  const [brokerMessagesDefault, setBrokerMessagesDefault] = useState(false);
   const [isRegistering, setIsRegistering] = useState(false);
   const [isOrganizing, setIsOrganizing] = useState(false);
   const [logs, setLogs] = useState([]);
@@ -191,6 +192,12 @@ function App() {
     // Broker settings are only exposed when the app was launched with the flag
     invoke('broker_settings_exposed').then(setBrokerSettingsExposed).catch(() => { });
 
+    // Baked defaults from build.toml (e.g. broker_messages) — the GUI honors
+    // these unless the user overrides them.
+    invoke('get_broker_defaults').then(d => {
+      setBrokerMessagesDefault(d.broker_messages);
+    }).catch(() => { });
+
     return () => {
       unlistenOrg.then((fn) => fn());
       unlistenFtp.then((fn) => fn());
@@ -200,8 +207,10 @@ function App() {
   }, []);
 
   useEffect(() => {
-    brokerMessagesRef.current = appSettings.ftp.brokerMessages;
-  }, [appSettings.ftp.brokerMessages]);
+    brokerMessagesRef.current = brokerOverride
+      ? appSettings.ftp.brokerMessages
+      : brokerMessagesDefault;
+  }, [appSettings.ftp.brokerMessages, brokerOverride, brokerMessagesDefault]);
 
   const updateAppSettings = (section, field, value) => {
     setAppSettings((prev) => ({
