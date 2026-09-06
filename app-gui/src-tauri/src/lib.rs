@@ -7,8 +7,8 @@ use tokio::sync::{oneshot, Mutex};
 
 #[cfg(feature = "replication")]
 use replicator::{
-    BrokerClient, BrokerConfig, BackgroundJobConfig, Consumer, ReplicationStore, ReplicatorEvent,
-    generate_device_key,
+    generate_device_key, BackgroundJobConfig, BrokerClient, BrokerConfig, Consumer,
+    ReplicationStore, ReplicatorEvent,
 };
 
 use rftps::event::{EventBus, FtpEvent};
@@ -240,6 +240,24 @@ fn spawn_replicator(
     Ok(stop_tx)
 }
 
+/// Master secret used to unlock the Stronghold vault. Held in the OS credential
+/// store (Windows Credential Manager / macOS Keychain / Linux Secret Service).
+/// Generated once, 32 random bytes, hex-encoded.
+#[tauri::command]
+fn get_stronghold_master_password() -> Result<String, String> {
+    const SERVICE: &str = "ExifFlow";
+    const ACCOUNT: &str = "stronghold-master";
+    let entry = keyring::Entry::new(SERVICE, ACCOUNT).map_err(|e| e.to_string())?;
+    if let Ok(secret) = entry.get_password() {
+        return Ok(secret);
+    }
+    let mut buf = [0u8; 32];
+    getrandom::getrandom(&mut buf).map_err(|e| e.to_string())?;
+    let secret = hex::encode(buf);
+    entry.set_password(&secret).map_err(|e| e.to_string())?;
+    Ok(secret)
+}
+
 #[derive(Serialize)]
 struct StartFtpResponse {
     message: String,
@@ -440,8 +458,8 @@ async fn register_broker_device(
     broker_cert_path: Option<String>,
     immutable_naming: Option<bool>,
 ) -> Result<RegisterBrokerResponse, String> {
-    let url = effective_broker_url(Some(&broker_url))
-        .ok_or_else(|| "broker url is empty".to_string())?;
+    let url =
+        effective_broker_url(Some(&broker_url)).ok_or_else(|| "broker url is empty".to_string())?;
     let key = resolve_device_key(device_key.as_deref());
     let name = effective_device_name(Some(&device_name));
     let config = BrokerConfig {
@@ -558,7 +576,8 @@ async fn run_organization(
 
     let source = std::path::PathBuf::from(config.source);
     let destination = std::path::PathBuf::from(config.destination);
-    let mut organizer = Organizer::new(source, destination, config.dry_run).with_copy(config.use_copy);
+    let mut organizer =
+        Organizer::new(source, destination, config.dry_run).with_copy(config.use_copy);
 
     organizer = organizer.with_locale(timekeeper::locale::resolve_locale(config.locale.as_deref()));
 
@@ -688,6 +707,14 @@ pub fn run() {
                 return Ok(());
             }
 
+            let salt_path = app
+                .path()
+                .app_local_data_dir()
+                .unwrap_or_else(|_| app_data_dir.clone())
+                .join("salt.txt");
+            app.handle()
+                .plugin(tauri_plugin_stronghold::Builder::with_argon2(&salt_path).build())?;
+
             let cert_dest = app_data_dir.join("cert.pem");
             let key_dest = app_data_dir.join("key.pem");
 
@@ -729,6 +756,7 @@ pub fn run() {
         register_broker_device,
         broker_settings_exposed,
         get_broker_defaults,
+        get_stronghold_master_password,
         run_organization,
         stop_organization,
         run_backup
@@ -739,6 +767,7 @@ pub fn run() {
         stop_ftp_server,
         get_server_info,
         broker_settings_exposed,
+        get_stronghold_master_password,
         run_organization,
         stop_organization,
         run_backup

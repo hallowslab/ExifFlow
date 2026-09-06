@@ -14,6 +14,7 @@ import {
   Trash2
 } from 'lucide-react';
 import SettingsGroup from './components/Accordion';
+import { loadFtpPassword, saveFtpPassword } from './lib/vault';
 import './App.css';
 
 const SETTINGS_STORAGE_KEY = 'exifflow.settings.v1';
@@ -22,6 +23,9 @@ const DEFAULT_APP_SETTINGS = {
   ftp: {
     uploadPath: 'C:/ExifFlow/Uploads',
     user: 'user',
+    address: '0.0.0.0',
+    port: 21212,
+    password: '',
     brokerUrl: '',
     brokerDeviceName: '',
     brokerDeviceKey: '',
@@ -68,8 +72,8 @@ function App() {
 
   // FTP Config
   const [ftpConfig, setFtpConfig] = useState({
-    address: '0.0.0.0',
-    port: 21212,
+    address: DEFAULT_APP_SETTINGS.ftp.address,
+    port: DEFAULT_APP_SETTINGS.ftp.port,
     directory: DEFAULT_APP_SETTINGS.ftp.uploadPath,
     username: DEFAULT_APP_SETTINGS.ftp.user,
     password: '',
@@ -80,7 +84,7 @@ function App() {
     brokerCertPath: DEFAULT_APP_SETTINGS.ftp.brokerCertPath,
     immutableNaming: DEFAULT_APP_SETTINGS.ftp.immutableNaming
   });
-  const [serverInfo, setServerInfo] = useState({ address: '', generatedPassword: '' });
+  const [serverInfo, setServerInfo] = useState({ address: '', port: 0, username: '', password: '', directory: '' });
 
   // Organize Config
   const [orgConfig, setOrgConfig] = useState({
@@ -103,8 +107,11 @@ function App() {
   const applySettingsToConfigs = (settings) => {
     setFtpConfig((prev) => ({
       ...prev,
+      address: settings.ftp.address,
+      port: settings.ftp.port,
       directory: settings.ftp.uploadPath,
       username: settings.ftp.user,
+      password: settings.ftp.password,
       brokerUrl: settings.ftp.brokerUrl,
       brokerDeviceName: settings.ftp.brokerDeviceName,
       brokerDeviceKey: settings.ftp.brokerDeviceKey,
@@ -146,6 +153,14 @@ function App() {
     } catch (error) {
       console.error('Failed to load settings:', error);
     }
+
+    // Load the saved FTP password from the secure vault
+    loadFtpPassword().then((pw) => {
+      if (pw) {
+        setAppSettings((prev) => ({ ...prev, ftp: { ...prev.ftp, password: pw } }));
+        setFtpConfig((prev) => ({ ...prev, password: pw }));
+      }
+    });
 
     // Listen for progress updates from backend
     const unlistenOrg = listen('org-progress', (event) => {
@@ -224,7 +239,14 @@ function App() {
 
   const handleSaveSettings = () => {
     try {
-      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(appSettings));
+      const { password: _password, ...ftpStored } = appSettings.ftp;
+      localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({
+        ...appSettings,
+        ftp: ftpStored
+      }));
+      saveFtpPassword(appSettings.ftp.password).catch((e) =>
+        addLog(`Failed to save password to vault: ${e}`)
+      );
       applySettingsToConfigs(appSettings);
       addLog('Settings saved and applied');
     } catch (error) {
@@ -248,9 +270,12 @@ function App() {
 
   const handleStartFtp = async () => {
     try {
+      const vaultPassword = await loadFtpPassword();
+      const effectivePassword = ftpConfig.password || vaultPassword || null;
       const res = await invoke('start_ftp_server', {
         config: {
           ...ftpConfig,
+          password: effectivePassword,
           broker_url: brokerOverride ? (appSettings.ftp.brokerUrl || null) : null,
           broker_device_name: brokerOverride ? appSettings.ftp.brokerDeviceName : null,
           broker_device_key: brokerOverride ? appSettings.ftp.brokerDeviceKey : null,
@@ -260,7 +285,13 @@ function App() {
         }
       });
       setFtpStatus('online');
-      setServerInfo({ address: res.address, generatedPassword: res.password || '' });
+      setServerInfo({
+        address: res.address,
+        port: ftpConfig.port,
+        username: ftpConfig.username,
+        password: effectivePassword || res.password || '',
+        directory: ftpConfig.directory
+      });
       if (res.broker_device_key) {
         setFtpConfig((prev) => ({ ...prev, brokerDeviceKey: res.broker_device_key }));
         setAppSettings((prev) => ({
@@ -390,11 +421,13 @@ function App() {
               </div>
             )}
 
-            <div className="grid-2">
-              <div className="form-group">
-                <label>Port</label>
-                <input type="number" value={ftpConfig.port} onChange={e => setFtpConfig({ ...ftpConfig, port: parseInt(e.target.value) })} />
-              </div>
+            <div className={`grid-${isPowerUser ? '2' : '1'}`}>
+              {isPowerUser && (
+                <div className="form-group animate-fade-in">
+                  <label>Port</label>
+                  <input type="number" value={ftpConfig.port} onChange={e => setFtpConfig({ ...ftpConfig, port: parseInt(e.target.value) })} />
+                </div>
+              )}
               <div className="form-group">
                 <label>Storage Directory</label>
                 <input value={ftpConfig.directory} onChange={e => setFtpConfig({ ...ftpConfig, directory: e.target.value })} />
@@ -422,14 +455,14 @@ function App() {
             {ftpStatus === 'online' && (
               <div style={{ marginTop: '20px', padding: '16px', background: 'rgba(0, 255, 255, 0.05)', borderRadius: '8px', border: '1px solid var(--accent-cyan)' }}>
                 <h4 style={{ color: 'var(--accent-cyan)', margin: '0 0 8px 0' }}>Connection Info</h4>
-                <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+                <div style={{ fontSize: '0.9rem', color: 'var(--text-secondary)', lineHeight: 1.7 }}>
                   <div>Address: <strong>{serverInfo.address}</strong></div>
-                  <div>Port: <strong>{ftpConfig.port}</strong></div>
-                  {serverInfo.generatedPassword && (
-                    <div style={{ marginTop: '4px', color: 'var(--accent-cyan)' }}>
-                      Access Password: <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: '4px' }}>{serverInfo.generatedPassword}</code>
-                    </div>
-                  )}
+                  <div>Port: <strong>{serverInfo.port || ftpConfig.port}</strong></div>
+                  <div>Username: <strong>{serverInfo.username || ftpConfig.username}</strong></div>
+                  <div>Password: <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: '4px' }}>{serverInfo.password}</code></div>
+                </div>
+                <div style={{ marginTop: '12px', paddingTop: '12px', borderTop: '1px solid rgba(0, 255, 255, 0.2)', fontSize: '0.9rem', color: 'var(--text-secondary)' }}>
+                  Storage Directory: <strong>{serverInfo.directory || ftpConfig.directory}</strong>
                 </div>
               </div>
             )}
@@ -599,6 +632,38 @@ function App() {
                   onChange={(e) => updateAppSettings('ftp', 'user', e.target.value)}
                   placeholder="user"
                 />
+              </div>
+
+              <div className="grid-2">
+                <div className="form-group">
+                  <label>Default Port</label>
+                  <input
+                    type="number"
+                    value={appSettings.ftp.port}
+                    onChange={(e) => updateAppSettings('ftp', 'port', parseInt(e.target.value, 10) || 21212)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Default Listen Address (Power User)</label>
+                  <input
+                    value={appSettings.ftp.address}
+                    onChange={(e) => updateAppSettings('ftp', 'address', e.target.value)}
+                    placeholder="0.0.0.0"
+                  />
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label>FTP Password (stored securely in OS vault)</label>
+                <input
+                  type="password"
+                  value={appSettings.ftp.password || ''}
+                  onChange={(e) => updateAppSettings('ftp', 'password', e.target.value)}
+                  placeholder="Leave empty to auto-generate on start"
+                />
+                <p className="hint" style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginTop: '6px' }}>
+                  Stored encrypted via Stronghold. The FTP tab overrides it for a single run and never persists.
+                </p>
               </div>
             </SettingsGroup>
 
