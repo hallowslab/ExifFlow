@@ -8,7 +8,7 @@ Access Broker.
 
 * Node.js + npm
 * Rust toolchain (for Tauri backend)
-* Platform Tauri deps — see the
+* Platform Tauri deps - see the
   [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
 The backend links the workspace `rftps` crate with the `broker` feature, so the
@@ -49,12 +49,12 @@ default (embedded self-signed certs). Uploads land in the storage directory.
 Replication offloads FTP/FTPS target credentials to the broker gateway, so
 nothing sensitive sits on the client.
 
-1. Make sure a broker is running — see
+1. Make sure a broker is running - see
    [`../access-broker/README.md`](../access-broker/README.md).
 2. Open **Settings → Broker**.
 3. Set **Broker URL** (e.g. `http://127.0.0.1:8700`) and a **Device Name**.
    **Device Key** is auto-generated if left blank.
-4. Click **REGISTER DEVICE** — the device appears on the broker dashboard.
+4. Click **REGISTER DEVICE** - the device appears on the broker dashboard.
 5. Approve it at `http://127.0.0.1:8701/dashboard` (and configure the storage
    target there if you haven't).
 6. Start the FTP server and upload a file. A `BROKER: ACTIVE` badge confirms the
@@ -62,7 +62,7 @@ nothing sensitive sits on the client.
 
 Optional toggles in the same section:
 
-* **Print broker messages** — on by default; switch off for less verbose log
+* **Print broker messages** - on by default; switch off for less verbose log
   output (the status badge still updates).
 
 ### 3. Organizer & backup

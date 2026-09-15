@@ -28,7 +28,8 @@ timekeeper-rs/
 replicator-rs/
 access-broker/
 deploy/
-docs/notes/
+notes/
+ansible/
 build.toml
 tmp-*
 

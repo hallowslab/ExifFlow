@@ -207,7 +207,7 @@ function App() {
     // Broker settings are only exposed when the app was launched with the flag
     invoke('broker_settings_exposed').then(setBrokerSettingsExposed).catch(() => { });
 
-    // Baked defaults from build.toml (e.g. broker_messages) — the GUI honors
+    // Baked defaults from build.toml (e.g. broker_messages) - the GUI honors
     // these unless the user overrides them.
     invoke('get_broker_defaults').then(d => {
       setBrokerMessagesDefault(d.broker_messages);
