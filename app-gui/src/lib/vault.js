@@ -8,13 +8,28 @@ const HTTP_PASSWORD_KEY = 'http_password';
 const VAULT_FILE = 'vault.hold';
 
 let unlockPromise = null;
+let resetHandler = null;
+
+export function setVaultResetHandler(handler) {
+  resetHandler = handler;
+}
 
 function unlockVault() {
   if (!unlockPromise) {
     unlockPromise = (async () => {
       const master = await invoke('get_stronghold_master_password');
       const path = `${await appDataDir()}/${VAULT_FILE}`;
-      const stronghold = await Stronghold.load(path, master);
+      let stronghold;
+      try {
+        stronghold = await Stronghold.load(path, master);
+      } catch (err) {
+        // Unreadable vault (e.g. lost salt file or changed master key):
+        // reset it so password saving works again instead of failing forever.
+        console.warn('Vault could not be opened, resetting:', err);
+        await invoke('reset_stronghold_vault');
+        stronghold = await Stronghold.load(path, master);
+        if (resetHandler) resetHandler();
+      }
       let client;
       try {
         client = await stronghold.loadClient(CLIENT_NAME);
@@ -41,6 +56,14 @@ export async function loadFtpPassword() {
     console.error('Failed to read FTP password from vault:', err);
     return '';
   }
+}
+
+export async function clearVaultPasswords() {
+  const { stronghold, client } = await unlockVault();
+  const store = client.getStore();
+  await store.remove(PASSWORD_KEY);
+  await store.remove(HTTP_PASSWORD_KEY);
+  await stronghold.save();
 }
 
 export async function saveFtpPassword(password) {
