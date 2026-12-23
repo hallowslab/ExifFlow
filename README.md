@@ -87,12 +87,17 @@ uv run access-broker serve
 This starts the API on `0.0.0.0:8700` (client devices talk to it) and the
 admin dashboard on `127.0.0.1:8701`.
 
-Set the replication target storage (the FTP server files get pushed to) at
-<http://127.0.0.1:8701/dashboard/storage> or via CLI:
+Set the replication target storage (an FTP/FTPS server or S3-compatible storage
+such as Garage) at <http://127.0.0.1:8701/dashboard/storage> or via CLI:
 
 ```bash
-uv run access-broker storage set             # prompts for ftp/ftps host/user/password/CA
+uv run access-broker storage set             # prompts for ftps or s3 backend
 ```
+
+For `ftps`: host, port, user, password, optional root dir, optional CA cert.
+For `s3`: HTTPS endpoint (TLS is mandatory), bucket, access key id, secret
+access key, optional region, path-style flag, optional session token, optional
+object prefix, optional CA cert.
 
 **2. rftps - FTP/FTPS server + replication client**
 
@@ -209,8 +214,8 @@ Desktop application providing a user interface over the pipeline, with a builtin
 ### 7. Access Broker (Replication Gateway)
 
 Authorization gateway for zero-trust device replication. Devices register,
-get approved on the dashboard, and receive encrypted FTP/FTPS storage
-credentials.
+get approved on the dashboard, and receive encrypted storage credentials for
+FTP/FTPS or S3-compatible storage (such as Garage).
 
 **Tech stack:** Python, FastAPI, SQLite (aiosqlite), Jinja2/HTMX
 

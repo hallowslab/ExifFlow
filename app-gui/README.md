@@ -65,8 +65,8 @@ default (embedded self-signed certs). Uploads land in the storage directory.
 > Requires deploying the broker and a compatible S3 storage (e.g. Garage) or FTP
 > server; support cannot be provided at this time.
 
-Replication offloads FTP/FTPS target credentials to the broker gateway, so
-nothing sensitive sits on the client.
+Replication offloads storage credentials (FTP/FTPS or S3-compatible storage such
+as Garage) to the broker gateway, so nothing sensitive sits on the client.
 
 1. Make sure a broker is running - see
    [`../access-broker/README.md`](../access-broker/README.md).
