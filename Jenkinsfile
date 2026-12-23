@@ -31,9 +31,9 @@ pipeline {
         DEP3_REPO = "https://github.com/hallowslab/exifflow-core.git"
         DEP3_TAG = "v0.0.1"
         DEP4_REPO = "https://github.com/hallowslab/recv.git"
-        DEP4_TAG = "v0.0.1"
+        DEP4_TAG = "v0.1.0"
         DEP5_REPO = "https://github.com/hallowslab/replicator-rs.git"
-        DEP5_TAG = "v0.1.0"
+        DEP5_TAG = "v0.1.1"
     }
 
     stages {
@@ -50,6 +50,10 @@ pipeline {
                 set -e
 
                 rm -rf dist target rftps timekeeper-rs exifflow-core recv replicator-rs
+
+                # Never bake local broker defaults into release builds. build.toml
+                # is gitignored, so a reused Jenkins workspace could retain one.
+                rm -f app-gui/src-tauri/build.toml
 
                 # Pin component versions: update these tags deliberately when
                 # bumping a component. app-gui path-deps rftps, recv,
@@ -124,7 +128,7 @@ pipeline {
                     npm run build
                     cd ..
 
-                    cargo tauri build --target $LINUX_TARGET
+                    cargo tauri build --target $LINUX_TARGET -- --features replication
                     '''
                 }
             }
@@ -230,7 +234,7 @@ pipeline {
                     npm run build
                     cd ..
 
-                    cargo tauri build --target $WINDOWS_TARGET --runner cargo-xwin
+                    cargo tauri build --target $WINDOWS_TARGET --runner cargo-xwin -- --features replication
                     '''
                 }
             }
