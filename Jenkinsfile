@@ -105,6 +105,10 @@ pipeline {
                         python3 -c "import zipfile; z=zipfile.ZipFile('.cache/libsodium-1.0.22-stable-msvc.zip'); open('.cache/libsodium-msvc/libsodium.lib','wb').write(z.read('libsodium/x64/Release/v143/static/libsodium.lib'))"
                     fi
                 fi
+                # libsodium-sys-stable's build.rs checks cfg!(target_env = "msvc")
+                # on the Linux host, so it asks rustc for `sodium.lib` when
+                # cross-compiling. Provide both names.
+                cp -f .cache/libsodium-msvc/libsodium.lib .cache/libsodium-msvc/sodium.lib
                 '''
             }
         }
