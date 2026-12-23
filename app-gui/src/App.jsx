@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
+import { getVersion } from '@tauri-apps/api/app';
 import {
   Server,
   Settings,
@@ -11,10 +12,12 @@ import {
   Terminal,
   Activity,
   Copy,
-  Trash2
+  Trash2,
+  Upload
 } from 'lucide-react';
+import { open } from '@tauri-apps/plugin-dialog';
 import SettingsGroup from './components/Accordion';
-import { loadFtpPassword, saveFtpPassword } from './lib/vault';
+import { loadFtpPassword, saveFtpPassword, loadHttpPassword, saveHttpPassword } from './lib/vault';
 import './App.css';
 
 const SETTINGS_STORAGE_KEY = 'exifflow.settings.v1';
@@ -24,7 +27,7 @@ const DEFAULT_APP_SETTINGS = {
     uploadPath: 'C:/ExifFlow/Uploads',
     user: 'user',
     address: '0.0.0.0',
-    port: 21212,
+    port: 41212,
     password: '',
     brokerUrl: '',
     brokerDeviceName: '',
@@ -32,6 +35,15 @@ const DEFAULT_APP_SETTINGS = {
     brokerMessages: false,
     brokerCertPath: '',
     immutableNaming: false
+  },
+  http: {
+    uploadPath: 'C:/ExifFlow/Uploads',
+    user: 'recv',
+    address: '0.0.0.0',
+    port: 41213,
+    password: '',
+    enableHttps: false,
+    requirePassword: false
   },
   organize: {
     source: 'C:/ExifFlow/Uploads',
@@ -53,8 +65,23 @@ const DEFAULT_APP_SETTINGS = {
   }
 };
 
+function PathInput({ value, onChange, onBrowse, placeholder }) {
+  return (
+    <div style={{ display: 'flex', gap: '8px', alignItems: 'stretch' }}>
+      <input
+        value={value}
+        onChange={onChange}
+        placeholder={placeholder}
+        style={{ flex: 1, minWidth: 0 }}
+      />
+      <button type="button" className="btn btn-secondary" onClick={onBrowse}>Browse...</button>
+    </div>
+  );
+}
+
 function App() {
-  const [activeTab, setActiveTab] = useState('ftp');
+  const [activeTab, setActiveTab] = useState('http');
+  const [appVersion, setAppVersion] = useState('');
   const [ftpStatus, setFtpStatus] = useState('offline');
   const [brokerStatus, setBrokerStatus] = useState('idle');
   const [brokerSupported, setBrokerSupported] = useState(true);
@@ -85,6 +112,19 @@ function App() {
     immutableNaming: DEFAULT_APP_SETTINGS.ftp.immutableNaming
   });
   const [serverInfo, setServerInfo] = useState({ address: '', port: 0, username: '', password: '', directory: '' });
+
+  // HTTP Config
+  const [httpConfig, setHttpConfig] = useState({
+    address: DEFAULT_APP_SETTINGS.http.address,
+    port: DEFAULT_APP_SETTINGS.http.port,
+    directory: DEFAULT_APP_SETTINGS.http.uploadPath,
+    username: DEFAULT_APP_SETTINGS.http.user,
+    password: '',
+    enableHttps: DEFAULT_APP_SETTINGS.http.enableHttps,
+    requirePassword: DEFAULT_APP_SETTINGS.http.requirePassword
+  });
+  const [httpStatus, setHttpStatus] = useState('offline');
+  const [httpInfo, setHttpInfo] = useState({ url: '', qrDataUrl: '', password: '', address: '', port: 0 });
 
   // Organize Config
   const [orgConfig, setOrgConfig] = useState({
@@ -118,6 +158,16 @@ function App() {
       brokerCertPath: settings.ftp.brokerCertPath,
       immutableNaming: settings.ftp.immutableNaming
     }));
+    setHttpConfig((prev) => ({
+      ...prev,
+      address: settings.http.address,
+      port: settings.http.port,
+      directory: settings.http.uploadPath,
+      username: settings.http.user,
+      password: settings.http.password,
+      enableHttps: settings.http.enableHttps,
+      requirePassword: settings.http.requirePassword
+    }));
     setOrgConfig((prev) => ({
       ...prev,
       source: settings.organize.source,
@@ -142,6 +192,7 @@ function App() {
         const parsed = JSON.parse(storedSettings);
         const mergedSettings = {
           ftp: { ...DEFAULT_APP_SETTINGS.ftp, ...(parsed.ftp || {}) },
+          http: { ...DEFAULT_APP_SETTINGS.http, ...(parsed.http || {}) },
           organize: { ...DEFAULT_APP_SETTINGS.organize, ...(parsed.organize || {}) },
           backup: { ...DEFAULT_APP_SETTINGS.backup, ...(parsed.backup || {}) },
           tool: { ...DEFAULT_APP_SETTINGS.tool, ...(parsed.tool || {}) },
@@ -159,6 +210,14 @@ function App() {
       if (pw) {
         setAppSettings((prev) => ({ ...prev, ftp: { ...prev.ftp, password: pw } }));
         setFtpConfig((prev) => ({ ...prev, password: pw }));
+      }
+    });
+
+    // Load the saved HTTP password from the secure vault
+    loadHttpPassword().then((pw) => {
+      if (pw) {
+        setAppSettings((prev) => ({ ...prev, http: { ...prev.http, password: pw } }));
+        setHttpConfig((prev) => ({ ...prev, password: pw }));
       }
     });
 
@@ -197,6 +256,9 @@ function App() {
         addLog(`Broker: replication failed ${path}: ${error}`);
       }
     });
+
+    // Program version, shown in the sidebar footer
+    getVersion().then(setAppVersion).catch(() => { });
 
     // Get initial server address + capability flags
     invoke('get_server_info').then(res => {
@@ -240,12 +302,17 @@ function App() {
   const handleSaveSettings = () => {
     try {
       const { password: _password, ...ftpStored } = appSettings.ftp;
+      const { password: _httpPassword, ...httpStored } = appSettings.http;
       localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify({
         ...appSettings,
-        ftp: ftpStored
+        ftp: ftpStored,
+        http: httpStored
       }));
       saveFtpPassword(appSettings.ftp.password).catch((e) =>
         addLog(`Failed to save password to vault: ${e}`)
+      );
+      saveHttpPassword(appSettings.http.password).catch((e) =>
+        addLog(`Failed to save HTTP password to vault: ${e}`)
       );
       applySettingsToConfigs(appSettings);
       addLog('Settings saved and applied');
@@ -256,6 +323,24 @@ function App() {
 
   const addLog = (msg) => {
     setLogs((prev) => [`[${new Date().toLocaleTimeString()}] ${msg}`, ...prev].slice(0, logLimit));
+  };
+
+  const browseDirectory = async (onPicked) => {
+    try {
+      const selected = await open({ directory: true, multiple: false });
+      if (typeof selected === 'string') onPicked(selected);
+    } catch (err) {
+      addLog(`Error: ${err}`);
+    }
+  };
+
+  const browseFile = async (onPicked) => {
+    try {
+      const selected = await open({ multiple: false });
+      if (typeof selected === 'string') onPicked(selected);
+    } catch (err) {
+      addLog(`Error: ${err}`);
+    }
   };
 
   const clearLogs = () => {
@@ -352,6 +437,50 @@ function App() {
     }
   };
 
+  const handleStartHttp = async () => {
+    try {
+      const vaultPassword = await loadHttpPassword();
+      const effectivePassword = httpConfig.password || vaultPassword || null;
+      const res = await invoke('start_http_server', {
+        config: {
+          address: httpConfig.address,
+          port: httpConfig.port,
+          directory: httpConfig.directory,
+          username: httpConfig.username,
+          password: effectivePassword,
+          require_password: httpConfig.requirePassword,
+          enable_https: httpConfig.enableHttps,
+          cert_pem: null,
+          key_pem: null,
+          token: null,
+          external_host: null,
+          max_upload_size: null
+        }
+      });
+      setHttpStatus('online');
+      setHttpInfo({
+        url: res.url,
+        qrDataUrl: res.qr_data_url,
+        password: effectivePassword || res.password || '',
+        address: res.address,
+        port: res.port
+      });
+      addLog(res.message);
+    } catch (err) {
+      addLog(`Error: ${err}`);
+    }
+  };
+
+  const handleStopHttp = async () => {
+    try {
+      const res = await invoke('stop_http_server');
+      setHttpStatus('offline');
+      addLog(res);
+    } catch (err) {
+      addLog(`Error: ${err}`);
+    }
+  };
+
   const handleRunOrganize = async () => {
     if (isOrganizing) return;
 
@@ -430,7 +559,11 @@ function App() {
               )}
               <div className="form-group">
                 <label>Storage Directory</label>
-                <input value={ftpConfig.directory} onChange={e => setFtpConfig({ ...ftpConfig, directory: e.target.value })} />
+                <PathInput
+                  value={ftpConfig.directory}
+                  onChange={e => setFtpConfig({ ...ftpConfig, directory: e.target.value })}
+                  onBrowse={() => browseDirectory(p => setFtpConfig(prev => ({ ...prev, directory: p })))}
+                />
               </div>
             </div>
 
@@ -480,17 +613,113 @@ function App() {
             </div>
           </div>
         );
+      case 'http':
+        return (
+          <div className="panel animate-fade-in">
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '32px' }}>
+              <h2>Browser Upload (HTTP)</h2>
+              <div className={`status-badge ${httpStatus === 'online' ? 'status-online' : 'status-offline'}`}>
+                <Activity size={14} /> {httpStatus.toUpperCase()}
+              </div>
+            </div>
+
+            {isPowerUser && (
+              <div className="form-group animate-fade-in">
+                <label>Listen Address</label>
+                <input value={httpConfig.address} onChange={e => setHttpConfig({ ...httpConfig, address: e.target.value })} />
+              </div>
+            )}
+
+            <div className={`grid-${isPowerUser ? '2' : '1'}`}>
+              {isPowerUser && (
+                <div className="form-group animate-fade-in">
+                  <label>Port</label>
+                  <input type="number" value={httpConfig.port} onChange={e => setHttpConfig({ ...httpConfig, port: parseInt(e.target.value) })} />
+                </div>
+              )}
+              <div className="form-group">
+                <label>Storage Directory</label>
+                <PathInput
+                  value={httpConfig.directory}
+                  onChange={e => setHttpConfig({ ...httpConfig, directory: e.target.value })}
+                  onBrowse={() => browseDirectory(p => setHttpConfig(prev => ({ ...prev, directory: p })))}
+                />
+              </div>
+            </div>
+
+            <div className="grid-2">
+              <div className="form-group">
+                <label>Username</label>
+                <input value={httpConfig.username} onChange={e => setHttpConfig({ ...httpConfig, username: e.target.value })} />
+              </div>
+              <div className="form-group">
+                <label>Password (used when required)</label>
+                <input type="password" value={httpConfig.password} onChange={e => setHttpConfig({ ...httpConfig, password: e.target.value })} placeholder="******" />
+              </div>
+            </div>
+
+            <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '8px', marginTop: '10px' }}>
+              <input type="checkbox" style={{ width: 'auto' }} checked={httpConfig.requirePassword} onChange={e => setHttpConfig({ ...httpConfig, requirePassword: e.target.checked })} />
+              <label style={{ marginBottom: 0 }}>Require username and password to pair</label>
+            </div>
+
+            {isPowerUser && (
+              <div className="form-group animate-fade-in" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <input type="checkbox" style={{ width: 'auto' }} checked={httpConfig.enableHttps} onChange={e => setHttpConfig({ ...httpConfig, enableHttps: e.target.checked })} />
+                <label style={{ marginBottom: 0 }}>Enable HTTPS (self-signed certificate)</label>
+              </div>
+            )}
+
+            {httpStatus === 'online' && (
+              <div style={{ marginTop: '20px', padding: '16px', background: 'rgba(0, 255, 255, 0.05)', borderRadius: '8px', border: '1px solid var(--accent-cyan)', textAlign: 'center' }}>
+                <h4 style={{ color: 'var(--accent-cyan)', margin: '0 0 12px 0' }}>Scan to upload</h4>
+                {httpInfo.qrDataUrl && (
+                  <img src={httpInfo.qrDataUrl} alt="Pairing QR code" width={220} height={220} style={{ background: '#fff', borderRadius: '8px', padding: '8px' }} />
+                )}
+                <div style={{ marginTop: '12px', fontSize: '0.9rem', color: 'var(--text-secondary)', lineHeight: 1.7, textAlign: 'left' }}>
+                  <div>URL: <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: '4px', overflowWrap: 'anywhere' }}>{httpInfo.url}</code></div>
+                  <div>Address: <strong>{httpInfo.address}</strong></div>
+                  <div>Port: <strong>{httpInfo.port || httpConfig.port}</strong></div>
+                  <div>Username: <strong>{httpConfig.username}</strong></div>
+                  {httpInfo.password && (
+                    <div>Password: <code style={{ background: 'rgba(0,0,0,0.3)', padding: '2px 6px', borderRadius: '4px' }}>{httpInfo.password}</code></div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div style={{ marginTop: '20px', display: 'flex', gap: '12px' }}>
+              {httpStatus === 'offline' ? (
+                <button className="btn btn-primary" onClick={handleStartHttp}>
+                  <Play size={18} /> START SERVER
+                </button>
+              ) : (
+                <button className="btn btn-stop" onClick={handleStopHttp}>
+                  <Square size={18} /> STOP SERVER
+                </button>
+              )}
+            </div>
+          </div>
+        );
       case 'organize':
         return (
           <div className="panel">
             <h2>Media Organizer</h2>
             <div className="form-group">
               <label>Source Directory</label>
-              <input value={orgConfig.source} onChange={e => setOrgConfig({ ...orgConfig, source: e.target.value })} />
+              <PathInput
+                value={orgConfig.source}
+                onChange={e => setOrgConfig({ ...orgConfig, source: e.target.value })}
+                onBrowse={() => browseDirectory(p => setOrgConfig(prev => ({ ...prev, source: p })))}
+              />
             </div>
             <div className="form-group">
               <label>Destination Directory</label>
-              <input value={orgConfig.destination} onChange={e => setOrgConfig({ ...orgConfig, destination: e.target.value })} />
+              <PathInput
+                value={orgConfig.destination}
+                onChange={e => setOrgConfig({ ...orgConfig, destination: e.target.value })}
+                onBrowse={() => browseDirectory(p => setOrgConfig(prev => ({ ...prev, destination: p })))}
+              />
             </div>
             <div className={`grid-${isPowerUser ? '2' : '1'}`}>
               <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
@@ -590,11 +819,19 @@ function App() {
             <h2>Backup & Mirror</h2>
             <div className="form-group">
               <label>Source directory (To backup)</label>
-              <input value={backupConfig.source} onChange={e => setBackupConfig({ ...backupConfig, source: e.target.value })} />
+              <PathInput
+                value={backupConfig.source}
+                onChange={e => setBackupConfig({ ...backupConfig, source: e.target.value })}
+                onBrowse={() => browseDirectory(p => setBackupConfig(prev => ({ ...prev, source: p })))}
+              />
             </div>
             <div className="form-group">
               <label>Backup Destination</label>
-              <input value={backupConfig.destination} onChange={e => setBackupConfig({ ...backupConfig, destination: e.target.value })} />
+              <PathInput
+                value={backupConfig.destination}
+                onChange={e => setBackupConfig({ ...backupConfig, destination: e.target.value })}
+                onBrowse={() => browseDirectory(p => setBackupConfig(prev => ({ ...prev, destination: p })))}
+              />
             </div>
             {isPowerUser && (
               <div className="form-group animate-fade-in">
@@ -615,12 +852,86 @@ function App() {
           <div className="panel">
             <h2>General Settings</h2>
 
+            <SettingsGroup title="HTTP Upload Settings">
+              <div className="form-group">
+                <label>Default Upload Path</label>
+                <PathInput
+                  value={appSettings.http.uploadPath}
+                  onChange={(e) => updateAppSettings('http', 'uploadPath', e.target.value)}
+                  onBrowse={() => browseDirectory(p => updateAppSettings('http', 'uploadPath', p))}
+                  placeholder="Default: C:/ExifFlow/Uploads"
+                />
+              </div>
+
+              <div className="form-group">
+                <label>Default User</label>
+                <input
+                  value={appSettings.http.user}
+                  onChange={(e) => updateAppSettings('http', 'user', e.target.value)}
+                  placeholder="recv"
+                />
+              </div>
+
+              <div className="grid-2">
+                <div className="form-group">
+                  <label>Default Port</label>
+                  <input
+                    type="number"
+                    value={appSettings.http.port}
+                    onChange={(e) => updateAppSettings('http', 'port', parseInt(e.target.value, 10) || 41213)}
+                  />
+                </div>
+                <div className="form-group">
+                  <label>Default Listen Address (Power User)</label>
+                  <input
+                    value={appSettings.http.address}
+                    onChange={(e) => updateAppSettings('http', 'address', e.target.value)}
+                    placeholder="0.0.0.0"
+                  />
+                </div>
+              </div>
+
+              <div className="form-group">
+                <label>HTTP Password (stored securely in OS vault)</label>
+                <input
+                  type="password"
+                  value={appSettings.http.password || ''}
+                  onChange={(e) => updateAppSettings('http', 'password', e.target.value)}
+                  placeholder="Leave empty to auto-generate when required"
+                />
+                <p className="hint" style={{ color: 'var(--text-secondary)', fontSize: '0.8rem', marginTop: '6px' }}>
+                  Only used when "Require username and password to pair" is enabled.
+                </p>
+              </div>
+
+              <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <input
+                  type="checkbox"
+                  style={{ width: 'auto' }}
+                  checked={appSettings.http.enableHttps}
+                  onChange={(e) => updateAppSettings('http', 'enableHttps', e.target.checked)}
+                />
+                <label style={{ marginBottom: 0 }}>Enable HTTPS by default</label>
+              </div>
+
+              <div className="form-group" style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                <input
+                  type="checkbox"
+                  style={{ width: 'auto' }}
+                  checked={appSettings.http.requirePassword}
+                  onChange={(e) => updateAppSettings('http', 'requirePassword', e.target.checked)}
+                />
+                <label style={{ marginBottom: 0 }}>Require username and password by default</label>
+              </div>
+            </SettingsGroup>
+
             <SettingsGroup title="FTP Settings">
               <div className="form-group">
                 <label>Default Upload Path</label>
-                <input
+                <PathInput
                   value={appSettings.ftp.uploadPath}
                   onChange={(e) => updateAppSettings('ftp', 'uploadPath', e.target.value)}
+                  onBrowse={() => browseDirectory(p => updateAppSettings('ftp', 'uploadPath', p))}
                   placeholder="Default: C:/ExifFlow/Uploads"
                 />
               </div>
@@ -640,7 +951,7 @@ function App() {
                   <input
                     type="number"
                     value={appSettings.ftp.port}
-                    onChange={(e) => updateAppSettings('ftp', 'port', parseInt(e.target.value, 10) || 21212)}
+                    onChange={(e) => updateAppSettings('ftp', 'port', parseInt(e.target.value, 10) || 41212)}
                   />
                 </div>
                 <div className="form-group">
@@ -780,18 +1091,20 @@ function App() {
             <SettingsGroup title="Organizer Settings">
               <div className="form-group">
                 <label>Default Organized Source</label>
-                <input
+                <PathInput
                   value={appSettings.organize.source}
                   onChange={(e) => updateAppSettings('organize', 'source', e.target.value)}
+                  onBrowse={() => browseDirectory(p => updateAppSettings('organize', 'source', p))}
                   placeholder="Default: C:/ExifFlow/Uploads"
                 />
               </div>
 
               <div className="form-group">
                 <label>Default Organized Destination</label>
-                <input
+                <PathInput
                   value={appSettings.organize.destination}
                   onChange={(e) => updateAppSettings('organize', 'destination', e.target.value)}
+                  onBrowse={() => browseDirectory(p => updateAppSettings('organize', 'destination', p))}
                   placeholder="Default: C:/ExifFlow/Organized"
                 />
               </div>
@@ -847,18 +1160,20 @@ function App() {
             <SettingsGroup title="Backup Settings">
               <div className="form-group">
                 <label>Default Backup Source</label>
-                <input
+                <PathInput
                   value={appSettings.backup.source}
                   onChange={(e) => updateAppSettings('backup', 'source', e.target.value)}
+                  onBrowse={() => browseDirectory(p => updateAppSettings('backup', 'source', p))}
                   placeholder="Default: C:/ExifFlow/Organized"
                 />
               </div>
 
               <div className="form-group">
                 <label>Default Backup Destination</label>
-                <input
+                <PathInput
                   value={appSettings.backup.destination}
                   onChange={(e) => updateAppSettings('backup', 'destination', e.target.value)}
+                  onBrowse={() => browseDirectory(p => updateAppSettings('backup', 'destination', p))}
                   placeholder="Default: C:/ExifFlow/Backup"
                 />
               </div>
@@ -867,9 +1182,10 @@ function App() {
             <SettingsGroup title="Tool Settings">
               <div className="form-group">
                 <label>ExifTool Path (Optional)</label>
-                <input
+                <PathInput
                   value={appSettings.tool.exiftoolPath}
                   onChange={(e) => updateAppSettings('tool', 'exiftoolPath', e.target.value)}
+                  onBrowse={() => browseFile(p => updateAppSettings('tool', 'exiftoolPath', p))}
                   placeholder="Default: system path"
                 />
               </div>
@@ -926,6 +1242,9 @@ function App() {
           <h1>ExifFlow</h1>
         </div>
 
+        <div className={`nav-item ${activeTab === 'http' ? 'active' : ''}`} onClick={() => setActiveTab('http')}>
+          <Upload size={20} /> Browser Upload
+        </div>
         <div className={`nav-item ${activeTab === 'ftp' ? 'active' : ''}`} onClick={() => setActiveTab('ftp')}>
           <Server size={20} /> FTP Upload
         </div>
@@ -940,8 +1259,11 @@ function App() {
         </div>
 
         <div style={{ marginTop: 'auto', padding: '20px 0', borderTop: '1px solid var(--glass-border)' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '8px', color: 'var(--text-secondary)', fontSize: '0.8rem' }}>
-            <Activity size={12} /> System Ready
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', color: 'var(--text-secondary)', fontSize: '0.8rem' }}>
+            <span style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <Activity size={12} /> System Ready
+            </span>
+            {appVersion && <span>v{appVersion}</span>}
           </div>
         </div>
       </div>

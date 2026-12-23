@@ -27,6 +27,8 @@ rftps/
 timekeeper-rs/
 replicator-rs/
 access-broker/
+exifflow-core/
+recv/
 deploy/
 notes/
 ansible/

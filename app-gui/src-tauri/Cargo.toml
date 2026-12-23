@@ -1,6 +1,6 @@
 [package]
 name = "exifflow"
-version = "0.4.0"
+version = "0.5.0"
 description = "A Tauri App"
 authors = ["HallowsTechLabs hallow.tech.lab@gmail.com"]
 edition = "2021"
@@ -22,6 +22,7 @@ toml = "0.8"
 tauri = { version = "2", features = [] }
 tauri-plugin-opener = "2"
 tauri-plugin-stronghold = "2"
+tauri-plugin-dialog = "2"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service"] }
 getrandom = "0.2"
 hex = "0.4"
@@ -32,6 +33,7 @@ chrono = "0.4"
 dirs = "5"
 hostname = "0.4"
 rftps = { path = "../../rftps", features = ["include-pem-files"] }
+recv = { path = "../../recv" }
 replicator = { package = "replicator-rs", path = "../../replicator-rs", optional = true }
 timekeeper = { path = "../../timekeeper-rs" }
 
@@ -39,8 +41,4 @@ timekeeper = { path = "../../timekeeper-rs" }
 default = ["replication", "bundled"]
 bundled = ["timekeeper/bundled"]
 replication = ["dep:replicator"]
-
-# https://github.com/tauri-apps/plugins-workspace/issues/2048
-[profile.dev.package.scrypt]
-opt-level = 3
 

@@ -162,6 +162,19 @@ input:focus {
   color: white;
 }
 
+.btn-secondary {
+  background: var(--bg-deep);
+  border: 1px solid var(--glass-border);
+  color: var(--text-primary);
+  padding: 0 16px;
+  white-space: nowrap;
+}
+
+.btn-secondary:hover {
+  border-color: var(--accent-cyan);
+  color: var(--accent-cyan);
+}
+
 .status-badge {
   display: inline-flex;
   align-items: center;

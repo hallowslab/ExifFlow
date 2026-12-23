@@ -25,9 +25,15 @@ pipeline {
         EXIFTOOL_DIR = "/opt/code-deps/exiftool/${params.EXIFTOOL_VERSION}"
 
         DEP1_REPO = "https://github.com/hallowslab/rftps.git"
-        DEP1_TAG = "v0.6.1"
+        DEP1_TAG = "v0.7.0"
         DEP2_REPO = "https://github.com/hallowslab/timekeeper-rs.git"
         DEP2_TAG = "v0.3.2"
+        DEP3_REPO = "https://github.com/hallowslab/exifflow-core.git"
+        DEP3_TAG = "v0.0.1"
+        DEP4_REPO = "https://github.com/hallowslab/recv.git"
+        DEP4_TAG = "v0.0.1"
+        DEP5_REPO = "https://github.com/hallowslab/replicator-rs.git"
+        DEP5_TAG = "v0.1.0"
     }
 
     stages {
@@ -43,12 +49,17 @@ pipeline {
                 sh '''
                 set -e
 
-                rm -rf dist target rftps timekeeper-rs
+                rm -rf dist target rftps timekeeper-rs exifflow-core recv replicator-rs
 
                 # Pin component versions: update these tags deliberately when
-                # bumping rftps / timekeeper-rs.
+                # bumping a component. app-gui path-deps rftps, recv,
+                # replicator-rs, and timekeeper-rs, and the workspace [patch]
+                # redirects exifflow-core to this local checkout.
                 git clone --branch $DEP1_TAG "$DEP1_REPO" rftps
                 git clone --branch $DEP2_TAG "$DEP2_REPO" timekeeper-rs
+                git clone --branch $DEP3_TAG "$DEP3_REPO" exifflow-core
+                git clone --branch $DEP4_TAG "$DEP4_REPO" recv
+                git clone --branch $DEP5_TAG "$DEP5_REPO" replicator-rs
 
                 mkdir -p certs
                 '''

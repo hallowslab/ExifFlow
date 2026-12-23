@@ -6,8 +6,11 @@ Rather than being a single binary, ExifFlow is a **workspace of interoperating c
 
 * **timekeeper-rs** → EXIF-based media organizer
 * **rftps** → FTP/FTPS server for file ingestion
+* **recv** → HTTP/browser upload server with QR pairing
+* **exifflow-core** → shared upload plumbing (event bus, durable record store, path utils)
+* **replicator-rs** → durable replication worker (broker or static storage)
 * **app-gui** → Tauri-based desktop interface
-* **access-broker** → Optional broker gateway for **rftps** replication feature
+* **access-broker** → Optional broker gateway for replication
 ---
 
 ## Architecture Overview
@@ -15,19 +18,25 @@ Rather than being a single binary, ExifFlow is a **workspace of interoperating c
 > Note: Backup functionality is currently handled at the ExifFlow system level, not within individual components.
 
 ```
-[ Client Devices ]
-        │
-        ▼
-   rftps (FTP/FTPS)
-        │
-        ▼
- timekeeper-rs (EXIF sorting + backup)
-        │
-        ▼
-   Organized Media Storage
-        │
-        ▼
-     app-gui (Tauri frontend)
+[ Client Devices ]        [ Phone browser ]
+        │                          │
+        ▼                          ▼
+   rftps (FTP/FTPS)           recv (HTTP)
+        └─────────────┬───────────┘
+                      ▼
+              exifflow-core
+      (event bus + durable record store)
+                      │
+         ┌────────────┴────────────┐
+         ▼                         ▼
+   replicator-rs            timekeeper-rs
+  (broker / storage)      (EXIF sorting + backup)
+         │                         │
+         ▼                         ▼
+  remote storage          Organized Media Storage
+                                    │
+                                    ▼
+                              app-gui (Tauri)
 ```
 
 ---
@@ -46,12 +55,13 @@ Each component has a dedicated setup section in its own README:
 | Component | README | Setup covers |
 | --------- | ------ | ------------ |
 | Access Broker (Python/FastAPI) | [`access-broker/README.md`](access-broker/README.md) | venv, `.env`, master key, serve, storage credentials |
-| rftps (Rust) | [`rftps/README.md`](rftps/README.md) | build features, FTP/FTPS, broker init, config |
-| app-gui (Tauri) | [`app-gui/README.md`](app-gui/README.md) | dev mode, build, FTP + broker settings |
+| rftps (Rust) | [`rftps/README.md`](rftps/README.md) | build features, FTP/FTPS, config, record store |
+| recv (Rust) | [`recv/README.md`](recv/README.md) | build, HTTP upload, QR pairing, record store |
+| app-gui (Tauri) | [`app-gui/README.md`](app-gui/README.md) | dev mode, build, FTP + HTTP upload + broker settings |
 
 ### End-to-end replication setup (3 components)
 
-**1. Access Broker — the authorization gateway**
+**1. Access Broker - the authorization gateway**
 
 ```bash
 cd access-broker
@@ -71,7 +81,7 @@ Set the replication target storage (the FTP server files get pushed to) at
 uv run access-broker storage set             # prompts for ftp/ftps host/user/password/CA
 ```
 
-**2. rftps — FTP/FTPS server + replication client**
+**2. rftps - FTP/FTPS server + replication client**
 
 ```bash
 cd rftps
@@ -86,13 +96,13 @@ device name, timeout, optional CA cert, and verbosity. Re-run it (or edit
 **3. Approve the device**
 
 Open <http://127.0.0.1:8701/dashboard>, find the device, and click
-**Approve**. Now upload any file to the FTP server — it is replicated to the
+**Approve**. Now upload any file to the FTP server - it is replicated to the
 storage if configured in step 1.
 
 > **Self-signed FTPS target?** Generate a cert with
 > `cargo run --example gen_cert -- outdir 192.168.1.50` and paste the
 > `cert.pem` contents into the broker storage **CA cert** field. Verification is
-> never skipped — the CA just becomes a trusted root.
+> never skipped - the CA just becomes a trusted root.
 
 > **Only want the GUI?** See [`app-gui/README.md`](app-gui/README.md): set the
 > Broker URL + device name in **Settings → Replication (Broker)**, click
@@ -130,7 +140,45 @@ High-performance FTP/FTPS server built on `libunftp`.
 
 ---
 
-### 3. ExifFlow GUI (Tauri)
+### 3. recv (HTTP Upload Server)
+
+HTTP/browser upload server for phones and desktops, with QR pairing. A sibling
+of rftps: same upload root, same event stream, same durable record store.
+
+**Key capabilities:**
+
+* Browser upload (multi-file, drag & drop, phone camera/gallery)
+* QR pairing: a URL-fragment token exchanged for an HttpOnly session cookie
+* Optional HTTPS; structured terminal QR on the CLI
+
+**Repository:** [https://github.com/hallowslab/recv](https://github.com/hallowslab/recv)
+**Workspace Path:** `./recv`
+
+---
+
+### 4. exifflow-core (Shared Plumbing)
+
+Transport-agnostic upload plumbing shared by rftps and recv: the event bus, the
+durable SQLite record store, and path/IP utilities. The record schema is the
+contract with replicator-rs.
+
+**Repository:** [https://github.com/hallowslab/exifflow-core](https://github.com/hallowslab/exifflow-core)
+**Workspace Path:** `./exifflow-core`
+
+---
+
+### 5. replicator-rs (Replication Worker)
+
+Durable replication worker. Reads the record store written by rftps and recv and
+replays uploads to remote storage, either broker-backed (zero-trust, credentials
+issued by the Access Broker) or with a static S3/FTPS config.
+
+**Repository:** [https://github.com/hallowslab/replicator-rs](https://github.com/hallowslab/replicator-rs)
+**Workspace Path:** `./replicator-rs`
+
+---
+
+### 6. ExifFlow GUI (Tauri)
 
 Desktop application providing a user interface over the pipeline, with a builtin backup functionality.
 
@@ -144,7 +192,7 @@ Desktop application providing a user interface over the pipeline, with a builtin
 
 ---
 
-### 4. Access Broker (Replication Gateway)
+### 7. Access Broker (Replication Gateway)
 
 Authorization gateway for zero-trust device replication. Devices register,
 get approved on the dashboard, and receive encrypted FTP/FTPS storage
@@ -257,6 +305,9 @@ npm run tauri dev
 ├── app-gui/
 ├── timekeeper-rs/
 ├── rftps/
+├── recv/
+├── exifflow-core/
+├── replicator-rs/
 ├── access-broker/
 ├── docs/
 │   └── build.md

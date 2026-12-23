@@ -4,6 +4,7 @@ import { appDataDir } from '@tauri-apps/api/path';
 
 const CLIENT_NAME = 'exifflow-ftp';
 const PASSWORD_KEY = 'ftp_password';
+const HTTP_PASSWORD_KEY = 'http_password';
 const VAULT_FILE = 'vault.hold';
 
 let unlockPromise = null;
@@ -47,5 +48,25 @@ export async function saveFtpPassword(password) {
   const { stronghold, client } = await unlockVault();
   const store = client.getStore();
   await store.insert(PASSWORD_KEY, Array.from(new TextEncoder().encode(password)));
+  await stronghold.save();
+}
+
+export async function loadHttpPassword() {
+  try {
+    const { client } = await unlockVault();
+    const data = await client.getStore().get(HTTP_PASSWORD_KEY);
+    if (!data) return '';
+    return new TextDecoder().decode(new Uint8Array(data));
+  } catch (err) {
+    console.error('Failed to read HTTP password from vault:', err);
+    return '';
+  }
+}
+
+export async function saveHttpPassword(password) {
+  if (!password) return;
+  const { stronghold, client } = await unlockVault();
+  const store = client.getStore();
+  await store.insert(HTTP_PASSWORD_KEY, Array.from(new TextEncoder().encode(password)));
   await stronghold.save();
 }

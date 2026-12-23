@@ -1,8 +1,8 @@
 # ExifFlow GUI (Tauri + React + Vite)
 
-Desktop interface for the ExifFlow pipeline: starts the rftps FTP/FTPS server,
-organizes media by EXIF date, and replicates uploads through the ExifFlow
-Access Broker.
+Desktop interface for the ExifFlow pipeline: serves browser (HTTP) and FTP/FTPS
+uploads, organizes media by EXIF date, and replicates uploads through the
+ExifFlow Access Broker.
 
 ## Prerequisites
 
@@ -11,8 +11,8 @@ Access Broker.
 * Platform Tauri deps - see the
   [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/)
 
-The backend links the workspace `rftps` crate with the `broker` feature, so the
-workspace must be checked out with `rftps/` next to `app-gui/`.
+The backend links the workspace `rftps` and `recv` crates, so the workspace must
+be checked out with `rftps/` and `recv/` next to `app-gui/`.
 
 ## Setup
 
@@ -27,8 +27,9 @@ npm install
 npm run tauri dev
 ```
 
-This runs the Vite dev server and launches the desktop app. The FTP server
-starts inside the app (backend command `start_ftp_server`).
+This runs the Vite dev server and launches the desktop app. Both upload servers
+start inside the app (backend commands `start_http_server` and
+`start_ftp_server`).
 
 ## Build a release
 
@@ -38,13 +39,20 @@ npm run tauri build
 
 ## Using the app
 
-### 1. FTP server
+### 1. Browser upload (HTTP)
+
+In **Browser Upload**: pick a storage directory and port, then **START SERVER**.
+A QR code and URL appear; scan with a phone to pair and upload from the browser.
+HTTP uploads use the same storage directory, activity log, and replication
+pipeline as FTP. HTTPS is an optional power-user toggle (self-signed cert).
+
+### 2. FTP server
 
 In **FTP** tab: pick a storage directory, port, and user, then **START SERVER**.
 A password is auto-generated and shown in the panel; FTPS is enabled by
 default (embedded self-signed certs). Uploads land in the storage directory.
 
-### 2. Replication via the Broker
+### 3. Replication via the Broker
 
 Replication offloads FTP/FTPS target credentials to the broker gateway, so
 nothing sensitive sits on the client.
@@ -57,15 +65,16 @@ nothing sensitive sits on the client.
 4. Click **REGISTER DEVICE** - the device appears on the broker dashboard.
 5. Approve it at `http://127.0.0.1:8701/dashboard` (and configure the storage
    target there if you haven't).
-6. Start the FTP server and upload a file. A `BROKER: ACTIVE` badge confirms the
-   connection, and the file replicates to the configured storage.
+6. Start a server (**Browser Upload** or **FTP**) and upload a file. A
+   `BROKER: ACTIVE` badge confirms the connection, and the file replicates to the
+   configured storage.
 
 Optional toggles in the same section:
 
 * **Print broker messages** - on by default; switch off for less verbose log
   output (the status badge still updates).
 
-### 3. Organizer & backup
+### 4. Organizer & backup
 
 * **Organize**: sort files into `YYYY/MM/DD` by EXIF date (optional ExifTool).
 * **Backup**: copy with deduplication (`size+time` fast or file-`hash` secure).
@@ -74,6 +83,8 @@ Optional toggles in the same section:
 
 | Invoke name | Purpose |
 | ----------- | ------- |
+| `start_http_server` | Start the browser upload server (HTTP) with QR pairing |
+| `stop_http_server` | Stop the HTTP server |
 | `start_ftp_server` | Start FTP/FTPS server with optional broker replication |
 | `stop_ftp_server` | Stop the FTP server |
 | `get_server_info` | Resolve the machine's LAN address for display |

@@ -1,14 +1,28 @@
 [workspace]
-members = [
-    "app-gui/src-tauri",
-    "rftps",
-    "timekeeper-rs",
-    "replicator-rs",
-]
+# The umbrella builds the desktop app only. Each component is an independent
+# workspace (own Cargo.lock, target, and profiles) so it can be released
+# standalone; the app consumes them as path dependencies, and exifflow-core is
+# redirected to a local path via [patch] below. Keeping them out of `members` is
+# what makes `cargo generate-lockfile` inside a component write that component's
+# own lock instead of this workspace's lock.
+members = ["app-gui/src-tauri"]
+exclude = ["rftps", "recv", "exifflow-core", "replicator-rs", "timekeeper-rs"]
 resolver = "2"
+
+# Local development: override the git dependency so the workspace builds from the
+# checked-out copy instead of fetching it from GitHub.
+[patch."https://github.com/hallowslab/exifflow-core"]
+exifflow-core = { path = "exifflow-core" }
 
 [profile.dev]
 debug = true
+
+# Dev-only. The Stronghold vault unlock runs the scrypt KDF unoptimized, which
+# makes Stronghold.load take tens of seconds in debug builds. Cargo ignores
+# [profile.*] declared in workspace members, so this must live at the workspace
+# root. https://github.com/tauri-apps/plugins-workspace/issues/2048
+[profile.dev.package.scrypt]
+opt-level = 3
 
 [profile.release]
 opt-level = "z"

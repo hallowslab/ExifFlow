@@ -1,3 +1,4 @@
+use recv::{config::Args as HttpArgs, HttpServer};
 use rftps::{config::Args as FtpArgs, FtpServer};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -25,6 +26,7 @@ include!(concat!(env!("OUT_DIR"), "/broker_defaults.rs"));
 // App State
 struct AppState {
     ftp_stop_tx: Mutex<Option<oneshot::Sender<()>>>,
+    http_stop_tx: Mutex<Option<oneshot::Sender<()>>>,
     replicator_stop_tx: std::sync::Mutex<Option<tokio::sync::watch::Sender<bool>>>,
     organizer_running: Mutex<bool>,
     organizer_terminate: Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>,
@@ -53,11 +55,17 @@ struct FtpConfig {
     immutable_naming: Option<bool>,
 }
 
-#[cfg(feature = "replication")]
-fn data_dir() -> std::path::PathBuf {
+/// User-scoped application data directory. Holds bundled TLS material and,
+/// under the replication feature, the device key and record store.
+fn app_data_dir() -> std::path::PathBuf {
     dirs::data_dir()
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("ExifFlow")
+}
+
+#[cfg(feature = "replication")]
+fn data_dir() -> std::path::PathBuf {
+    app_data_dir()
 }
 
 #[cfg(feature = "replication")]
@@ -386,7 +394,7 @@ async fn start_ftp_server(
 
     // Resolve local address for display
     let local_socket =
-        rftps::resolve_local_ip().unwrap_or_else(|_| "0.0.0.0:21212".parse().unwrap());
+        rftps::resolve_local_ip().unwrap_or_else(|_| "0.0.0.0:41212".parse().unwrap());
     let display_address = local_socket.ip().to_string();
 
     let message = format!(
@@ -431,11 +439,24 @@ async fn start_ftp_server(
         });
     }
 
+    let (ready_tx, ready_rx) = oneshot::channel();
     tokio::spawn(async move {
-        if let Err(e) = server.run(rx).await {
+        if let Err(e) = server.run(rx, Some(ready_tx)).await {
             eprintln!("FTP server error: {}", e);
         }
     });
+
+    match ready_rx.await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            *stop_tx_lock = None;
+            return Err(e);
+        }
+        Err(_) => {
+            *stop_tx_lock = None;
+            return Err("FTP server failed to start".into());
+        }
+    }
 
     Ok(StartFtpResponse {
         message,
@@ -494,7 +515,7 @@ async fn register_broker_device(
         Err(e) if matches!(e, replicator::BrokerError::PendingApproval) => {
             Ok(RegisterBrokerResponse {
                 status: "pending".into(),
-                message: Some("device registered — approve it in the broker dashboard".into()),
+                message: Some("device registered - approve it in the broker dashboard".into()),
                 device_key: key,
             })
         }
@@ -547,6 +568,161 @@ async fn stop_ftp_server(state: State<'_, AppState>) -> Result<String, String> {
         Ok("FTP server stopped".into())
     } else {
         Err("FTP server is not running".into())
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+struct HttpConfig {
+    address: String,
+    port: u16,
+    directory: String,
+    username: String,
+    password: Option<String>,
+    require_password: Option<bool>,
+    enable_https: Option<bool>,
+    cert_pem: Option<String>,
+    key_pem: Option<String>,
+    token: Option<String>,
+    external_host: Option<String>,
+    max_upload_size: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct StartHttpResponse {
+    message: String,
+    url: String,
+    address: String,
+    port: u16,
+    password: Option<String>,
+    qr_data_url: String,
+}
+
+#[tauri::command]
+async fn start_http_server(
+    window: tauri::Window,
+    state: State<'_, AppState>,
+    mut config: HttpConfig,
+) -> Result<StartHttpResponse, String> {
+    let mut stop_tx_lock = state.http_stop_tx.lock().await;
+    if stop_tx_lock.is_some() {
+        return Err("HTTP server is already running".into());
+    }
+
+    let require_password = config.require_password.unwrap_or(false);
+    let mut generated_password = None;
+    if require_password && config.password.as_ref().map_or(true, |p| p.is_empty()) {
+        let p = rftps::utils::generate_random_string(10);
+        config.password = Some(p.clone());
+        generated_password = Some(p);
+    }
+
+    let enable_https = config.enable_https.unwrap_or(false);
+    let (cert_pem, key_pem) = if enable_https {
+        let dir = app_data_dir();
+        let cert = config
+            .cert_pem
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| dir.join("cert.pem").to_string_lossy().into_owned());
+        let key = config
+            .key_pem
+            .clone()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| dir.join("key.pem").to_string_lossy().into_owned());
+        (Some(cert), Some(key))
+    } else {
+        (None, None)
+    };
+
+    let args = HttpArgs {
+        address: config.address.clone(),
+        port: config.port,
+        directory: config.directory.clone(),
+        username: config.username.clone(),
+        password: config.password.clone(),
+        require_password,
+        enable_https: Some(enable_https),
+        cert_pem,
+        key_pem,
+        external_host: config.external_host.clone(),
+        record_store: None,
+        token: config.token.clone(),
+        no_qr: true,
+        max_upload_size: config.max_upload_size,
+    };
+
+    let server = HttpServer::new(args).map_err(|e| e.to_string())?;
+
+    let bus = EventBus::new();
+    #[cfg(feature = "replication")]
+    let server = {
+        let store = FtpRecordStore::open(&replication_db_path())
+            .map_err(|e| format!("Failed to open record store: {}", e))?;
+        server.with_event_bus(bus.clone()).with_record_store(store)
+    };
+    #[cfg(not(feature = "replication"))]
+    let server = server.with_event_bus(bus.clone());
+
+    let info = server.info().map_err(|e| e.to_string())?;
+
+    {
+        let (_, mut event_rx) = bus.subscribe();
+        let window_handle = window.clone();
+        tokio::spawn(async move {
+            while let Some(event) = event_rx.recv().await {
+                let msg = match event {
+                    FtpEvent::FileUploaded { username, path, .. } => {
+                        format!("User {} uploaded file {} (HTTP)", username, path)
+                    }
+                    _ => continue,
+                };
+                let _ = window_handle.emit("ftp-event", serde_json::json!({ "message": msg }));
+            }
+        });
+    }
+
+    let (tx, rx) = oneshot::channel();
+    let (ready_tx, ready_rx) = oneshot::channel();
+    *stop_tx_lock = Some(tx);
+
+    tokio::spawn(async move {
+        if let Err(e) = server.run(rx, Some(ready_tx)).await {
+            eprintln!("HTTP server error: {}", e);
+        }
+    });
+
+    match ready_rx.await {
+        Ok(Ok(())) => {}
+        Ok(Err(e)) => {
+            *stop_tx_lock = None;
+            return Err(e);
+        }
+        Err(_) => {
+            *stop_tx_lock = None;
+            return Err("HTTP server failed to start".into());
+        }
+    }
+
+    let message = format!("HTTP server started at {}", info.url);
+
+    Ok(StartHttpResponse {
+        message,
+        url: info.url,
+        address: info.address,
+        port: info.port,
+        password: generated_password.or(info.password),
+        qr_data_url: info.qr_data_url,
+    })
+}
+
+#[tauri::command]
+async fn stop_http_server(state: State<'_, AppState>) -> Result<String, String> {
+    let mut stop_tx_lock = state.http_stop_tx.lock().await;
+    if let Some(tx) = stop_tx_lock.take() {
+        let _ = tx.send(());
+        Ok("HTTP server stopped".into())
+    } else {
+        Err("HTTP server is not running".into())
     }
 }
 
@@ -690,8 +866,10 @@ pub fn run() {
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_dialog::init())
         .manage(AppState {
             ftp_stop_tx: Mutex::new(None),
+            http_stop_tx: Mutex::new(None),
             replicator_stop_tx: std::sync::Mutex::new(None),
             organizer_running: Mutex::new(false),
             organizer_terminate: Mutex::new(None),
@@ -752,6 +930,8 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         start_ftp_server,
         stop_ftp_server,
+        start_http_server,
+        stop_http_server,
         get_server_info,
         register_broker_device,
         broker_settings_exposed,
@@ -765,6 +945,8 @@ pub fn run() {
     let builder = builder.invoke_handler(tauri::generate_handler![
         start_ftp_server,
         stop_ftp_server,
+        start_http_server,
+        stop_http_server,
         get_server_info,
         broker_settings_exposed,
         get_stronghold_master_password,
