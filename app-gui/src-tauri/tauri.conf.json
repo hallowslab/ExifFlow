@@ -25,10 +25,19 @@
     "active": true,
     "windows": {
       "nsis": {
-        "displayLanguageSelector": true
+        "displayLanguageSelector": true,
+        "installerHooks": "nsis/hooks.nsh"
       },
       "wix": {
         "language": ["en-US", "pt-PT"]
+      }
+    },
+    "linux": {
+      "deb": {
+        "postRemoveScript": "linux/post-remove.sh"
+      },
+      "rpm": {
+        "postRemoveScript": "linux/post-remove.sh"
       }
     },
     "targets": ["deb", "rpm", "nsis", "dmg"],

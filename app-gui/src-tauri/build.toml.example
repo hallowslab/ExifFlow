@@ -1,8 +1,21 @@
 [broker]
 url = "https://broker.example.com"
-# Optional. Empty (default) → derive device name from the OS hostname:
+# Optional. Empty (default) -> derive device name from the OS hostname:
 device_name = ""
 # Optional override. Empty (default) means "use the bundled app cert":
 cert_path = ""
 broker_messages = true
 immutable_naming = true
+
+# All of the above can be overridden at runtime with environment variables,
+# which take precedence over these build-time constants (GUI-saved settings
+# still win over both):
+#   EXIFFLOW_BROKER_URL
+#   EXIFFLOW_BROKER_DEVICE_NAME
+#   EXIFFLOW_BROKER_CERT_PATH
+#   EXIFFLOW_BROKER_MESSAGES      (1 / true / false)
+#   EXIFFLOW_BROKER_IMMUTABLE_NAMING (1 / true / false)
+#
+# The Settings > Replication (Broker) section is dev/ops-only: debug builds
+# always show it; release builds only with EXIFFLOW_EXPOSE_BROKER_SETTINGS=1
+# (or the legacy --expose-broker-settings CLI arg).

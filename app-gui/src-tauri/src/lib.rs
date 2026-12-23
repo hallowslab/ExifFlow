@@ -41,18 +41,6 @@ struct FtpConfig {
     username: String,
     password: Option<String>,
     enable_ftps: Option<bool>,
-    #[cfg(feature = "replication")]
-    broker_url: Option<String>,
-    #[cfg(feature = "replication")]
-    broker_device_name: Option<String>,
-    #[cfg(feature = "replication")]
-    broker_device_key: Option<String>,
-    #[cfg(feature = "replication")]
-    broker_messages: Option<bool>,
-    #[cfg(feature = "replication")]
-    broker_cert_path: Option<String>,
-    #[cfg(feature = "replication")]
-    immutable_naming: Option<bool>,
 }
 
 /// User-scoped application data directory. Holds bundled TLS material and,
@@ -109,11 +97,21 @@ fn resolve_device_key(user: Option<&str>) -> String {
 }
 
 #[cfg(feature = "replication")]
+fn env_override(key: &str) -> Option<String> {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+}
+
+/// Precedence: GUI-saved setting > EXIFFLOW_BROKER_* env var > build.toml constant.
+#[cfg(feature = "replication")]
 fn effective_broker_url(cfg_url: Option<&str>) -> Option<String> {
     cfg_url
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+        .or_else(|| env_override("EXIFFLOW_BROKER_URL"))
         .or_else(|| {
             let d = BROKER_URL.trim();
             if d.is_empty() {
@@ -130,6 +128,7 @@ fn effective_device_name(cfg_name: Option<&str>) -> String {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+        .or_else(|| env_override("EXIFFLOW_BROKER_DEVICE_NAME"))
         .or_else(|| {
             let d = BROKER_DEVICE_NAME.trim();
             if d.is_empty() {
@@ -153,6 +152,7 @@ fn effective_broker_cert_path(cfg_cert: Option<&str>) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string)
+        .or_else(|| env_override("EXIFFLOW_BROKER_CERT_PATH"))
         .or_else(|| {
             let d = BROKER_CERT_PATH.trim();
             if d.is_empty() {
@@ -164,13 +164,22 @@ fn effective_broker_cert_path(cfg_cert: Option<&str>) -> Option<String> {
 }
 
 #[cfg(feature = "replication")]
+fn env_bool(key: &str, default: bool) -> bool {
+    std::env::var(key)
+        .ok()
+        .map(|v| v.trim().eq_ignore_ascii_case("1") || v.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(default)
+}
+
+#[cfg(feature = "replication")]
 fn effective_broker_messages(cfg_messages: Option<bool>) -> bool {
-    cfg_messages.unwrap_or(BROKER_MESSAGES)
+    cfg_messages.unwrap_or_else(|| env_bool("EXIFFLOW_BROKER_MESSAGES", BROKER_MESSAGES))
 }
 
 #[cfg(feature = "replication")]
 fn effective_immutable_naming(cfg_immutable: Option<bool>) -> bool {
-    cfg_immutable.unwrap_or(BROKER_IMMUTABLE_NAMING)
+    cfg_immutable
+        .unwrap_or_else(|| env_bool("EXIFFLOW_BROKER_IMMUTABLE_NAMING", BROKER_IMMUTABLE_NAMING))
 }
 
 #[cfg(feature = "replication")]
@@ -199,8 +208,8 @@ fn resolve_default_broker_config() -> Option<BrokerConfig> {
         ca_cert: None,
         ca_cert_pem: load_broker_ca_cert(effective_broker_cert_path(None).as_deref()),
         danger_disable_cert_verify: false,
-        broker_messages: BROKER_MESSAGES,
-        immutable_naming: BROKER_IMMUTABLE_NAMING,
+        broker_messages: effective_broker_messages(None),
+        immutable_naming: effective_immutable_naming(None),
     })
 }
 
@@ -261,9 +270,75 @@ fn get_stronghold_master_password() -> Result<String, String> {
     }
     let mut buf = [0u8; 32];
     getrandom::getrandom(&mut buf).map_err(|e| e.to_string())?;
-    let secret = hex::encode(buf);
+    let secret = hex::encode(&buf);
     entry.set_password(&secret).map_err(|e| e.to_string())?;
     Ok(secret)
+}
+
+/// Remove an unreadable vault file so the frontend can recreate it. Used only
+/// when Stronghold reports a key/decryption error (e.g. lost salt file).
+#[tauri::command]
+fn reset_stronghold_vault(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
+    let path = dir.join("vault.hold");
+    if path.exists() {
+        std::fs::remove_file(&path).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// Delete all ExifFlow application data (settings, vault, certificates, keys,
+/// replication store, WebView caches and OS keyring secret). User media folders
+/// (Pictures/ExifFlow/...) are intentionally NOT touched. Caller restarts after.
+#[tauri::command]
+async fn delete_all_app_data(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    if let Some(tx) = state.ftp_stop_tx.lock().await.take() {
+        let _ = tx.send(());
+    }
+    if let Some(tx) = state.http_stop_tx.lock().await.take() {
+        let _ = tx.send(());
+    }
+    if let Some(tx) = state.replicator_stop_tx.lock().unwrap().take() {
+        let _ = tx.send(true);
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+
+    if let Ok(entry) = keyring::Entry::new("ExifFlow", "stronghold-master") {
+        let _ = entry.delete_credential();
+    }
+
+    let mut paths: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(dir) = app.path().app_data_dir() {
+        paths.push(dir);
+    }
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        paths.push(dir);
+    }
+    if let Ok(dir) = app.path().app_cache_dir() {
+        paths.push(dir);
+    }
+    if let Some(dir) = dirs::data_dir() {
+        paths.push(dir.join("ExifFlow"));
+    }
+    paths.sort();
+    paths.dedup();
+
+    for path in paths {
+        if path.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&path) {
+                eprintln!("[DeleteAll] failed to remove {}: {}", path.display(), e);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn restart_app(app: tauri::AppHandle) {
+    app.restart();
 }
 
 #[derive(Serialize)]
@@ -271,8 +346,26 @@ struct StartFtpResponse {
     message: String,
     password: Option<String>,
     address: String,
-    broker_device_key: Option<String>,
     broker_supported: bool,
+}
+
+#[cfg(feature = "replication")]
+#[derive(Serialize, Deserialize)]
+struct BrokerSettingsRequest {
+    override_defaults: bool,
+    url: Option<String>,
+    device_name: Option<String>,
+    device_key: Option<String>,
+    cert_path: Option<String>,
+    broker_messages: Option<bool>,
+    immutable_naming: Option<bool>,
+}
+
+#[cfg(feature = "replication")]
+#[derive(Serialize)]
+struct ApplyBrokerResponse {
+    active: bool,
+    device_key: Option<String>,
 }
 
 #[cfg(feature = "replication")]
@@ -345,53 +438,6 @@ async fn start_ftp_server(
     #[cfg(not(feature = "replication"))]
     let server = server.with_event_bus(bus.clone());
 
-    #[cfg(feature = "replication")]
-    let mut generated_broker_key = None;
-
-    // If the user overrode broker settings, restart the replicator with them.
-    // Otherwise the launch-time replicator (baked defaults) keeps running.
-    #[cfg(feature = "replication")]
-    if config
-        .broker_url
-        .as_deref()
-        .map(str::trim)
-        .is_some_and(|s| !s.is_empty())
-    {
-        let new_key = config
-            .broker_device_key
-            .as_ref()
-            .map_or(true, |k| k.trim().is_empty())
-            && load_device_key().is_none();
-        let device_key = resolve_device_key(config.broker_device_key.as_deref());
-        let broker_cfg = BrokerConfig {
-            url: effective_broker_url(config.broker_url.as_deref()).unwrap_or_default(),
-            device_key: device_key.clone(),
-            device_name: effective_device_name(config.broker_device_name.as_deref()),
-            approval_timeout_secs: 1800,
-            ca_cert: None,
-            ca_cert_pem: load_broker_ca_cert(
-                effective_broker_cert_path(config.broker_cert_path.as_deref()).as_deref(),
-            ),
-            danger_disable_cert_verify: false,
-            broker_messages: effective_broker_messages(config.broker_messages),
-            immutable_naming: effective_immutable_naming(config.immutable_naming),
-        };
-
-        if let Some(old) = state.replicator_stop_tx.lock().unwrap().take() {
-            let _ = old.send(true);
-        }
-        match spawn_replicator(window.app_handle().clone(), broker_cfg) {
-            Ok(stop_tx) => {
-                *state.replicator_stop_tx.lock().unwrap() = Some(stop_tx);
-            }
-            Err(e) => eprintln!("[Replicator] failed to start: {}", e),
-        }
-
-        if new_key {
-            generated_broker_key = Some(device_key);
-        }
-    }
-
     // Resolve local address for display
     let local_socket =
         rftps::resolve_local_ip().unwrap_or_else(|_| "0.0.0.0:41212".parse().unwrap());
@@ -462,12 +508,77 @@ async fn start_ftp_server(
         message,
         password: generated_password,
         address: display_address,
-        #[cfg(feature = "replication")]
-        broker_device_key: generated_broker_key,
-        #[cfg(not(feature = "replication"))]
-        broker_device_key: None,
         broker_supported: cfg!(feature = "replication"),
     })
+}
+
+/// Restart the global replicator with the current broker settings. Called on
+/// startup (when an override is saved) and when Settings are saved/reset, so
+/// broker configuration is independent of FTP/HTTP server start.
+#[cfg(feature = "replication")]
+#[tauri::command]
+async fn apply_broker_settings(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    settings: BrokerSettingsRequest,
+) -> Result<ApplyBrokerResponse, String> {
+    if let Some(old) = state.replicator_stop_tx.lock().unwrap().take() {
+        let _ = old.send(true);
+    }
+
+    let (url, device_name, device_key_req, cert_path, broker_messages, immutable_naming) =
+        if settings.override_defaults {
+            (
+                effective_broker_url(settings.url.as_deref()),
+                effective_device_name(settings.device_name.as_deref()),
+                settings.device_key.as_deref(),
+                effective_broker_cert_path(settings.cert_path.as_deref()),
+                effective_broker_messages(settings.broker_messages),
+                effective_immutable_naming(settings.immutable_naming),
+            )
+        } else {
+            (
+                effective_broker_url(None),
+                effective_device_name(None),
+                None,
+                effective_broker_cert_path(None),
+                effective_broker_messages(None),
+                effective_immutable_naming(None),
+            )
+        };
+
+    let Some(url) = url.filter(|u| !u.trim().is_empty()) else {
+        return Ok(ApplyBrokerResponse {
+            active: false,
+            device_key: None,
+        });
+    };
+
+    let new_key = device_key_req.map_or(true, |k| k.trim().is_empty())
+        && load_device_key().is_none();
+    let device_key = resolve_device_key(device_key_req);
+    let broker_cfg = BrokerConfig {
+        url,
+        device_key: device_key.clone(),
+        device_name,
+        approval_timeout_secs: 1800,
+        ca_cert: None,
+        ca_cert_pem: load_broker_ca_cert(cert_path.as_deref()),
+        danger_disable_cert_verify: false,
+        broker_messages,
+        immutable_naming,
+    };
+
+    match spawn_replicator(app, broker_cfg) {
+        Ok(stop_tx) => {
+            *state.replicator_stop_tx.lock().unwrap() = Some(stop_tx);
+            Ok(ApplyBrokerResponse {
+                active: true,
+                device_key: if new_key { Some(device_key) } else { None },
+            })
+        }
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(feature = "replication")]
@@ -534,9 +645,30 @@ async fn get_server_info() -> Result<StartFtpResponse, String> {
         message: "Server address resolved".into(),
         password: None,
         address: local_socket.ip().to_string(),
-        broker_device_key: None,
         broker_supported: cfg!(feature = "replication"),
     })
+}
+
+#[derive(Serialize)]
+struct DefaultPathsResponse {
+    upload: String,
+    organized: String,
+    backup: String,
+}
+
+/// Cross-platform default data folders under the user's Pictures directory
+/// (XDG pictures dir on Linux, known folder on Windows).
+#[tauri::command]
+fn get_default_paths() -> DefaultPathsResponse {
+    let base = dirs::picture_dir()
+        .or_else(|| dirs::home_dir().map(|h| h.join("Pictures")))
+        .unwrap_or_else(|| std::path::PathBuf::from("Pictures"))
+        .join("ExifFlow");
+    DefaultPathsResponse {
+        upload: base.join("Uploads").to_string_lossy().into_owned(),
+        organized: base.join("Organized").to_string_lossy().into_owned(),
+        backup: base.join("Backup").to_string_lossy().into_owned(),
+    }
 }
 
 #[tauri::command]
@@ -547,16 +679,24 @@ fn broker_settings_exposed(state: State<'_, AppState>) -> bool {
 #[cfg(feature = "replication")]
 #[derive(Serialize)]
 struct BrokerDefaultsResponse {
+    url: String,
+    device_name: String,
+    cert_path: String,
     broker_messages: bool,
     immutable_naming: bool,
 }
 
+/// Effective broker values in use: env overrides applied over build.toml
+/// constants, with the same hostname fallback used when starting replication.
 #[cfg(feature = "replication")]
 #[tauri::command]
 fn get_broker_defaults() -> BrokerDefaultsResponse {
     BrokerDefaultsResponse {
-        broker_messages: BROKER_MESSAGES,
-        immutable_naming: BROKER_IMMUTABLE_NAMING,
+        url: effective_broker_url(None).unwrap_or_default(),
+        device_name: effective_device_name(None),
+        cert_path: effective_broker_cert_path(None).unwrap_or_default(),
+        broker_messages: effective_broker_messages(None),
+        immutable_naming: effective_immutable_naming(None),
     }
 }
 
@@ -862,7 +1002,14 @@ async fn run_backup(source: String, destination: String, dedupe: String) -> Resu
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let expose_broker_settings = std::env::args().any(|a| a == "--expose-broker-settings");
+    // Broker settings are dev/ops-only. Debug builds always expose them; release
+    // builds need EXIFFLOW_EXPOSE_BROKER_SETTINGS=1 (or true) or the legacy
+    // --expose-broker-settings CLI arg.
+    let flag_env = std::env::var("EXIFFLOW_EXPOSE_BROKER_SETTINGS").unwrap_or_default();
+    let flag_cli = std::env::args().any(|a| a == "--expose-broker-settings");
+    let flag = flag_env.trim();
+    let expose_broker_settings =
+        cfg!(debug_assertions) || flag == "1" || flag.eq_ignore_ascii_case("true") || flag_cli;
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
@@ -885,11 +1032,20 @@ pub fn run() {
                 return Ok(());
             }
 
-            let salt_path = app
-                .path()
-                .app_local_data_dir()
-                .unwrap_or_else(|_| app_data_dir.clone())
-                .join("salt.txt");
+            // Keep salt.txt next to the Stronghold vault file (app data dir),
+            // so clearing the WebView local-data cache cannot break vault decryption.
+            let stronghold_dir = app.path().app_data_dir().unwrap_or_else(|_| app_data_dir.clone());
+            let _ = std::fs::create_dir_all(&stronghold_dir);
+            let salt_path = stronghold_dir.join("salt.txt");
+            if !salt_path.exists() {
+                // Migrate existing salt from the old app-local-data location.
+                if let Ok(local_dir) = app.path().app_local_data_dir() {
+                    let legacy_salt = local_dir.join("salt.txt");
+                    if legacy_salt.exists() {
+                        let _ = std::fs::copy(&legacy_salt, &salt_path);
+                    }
+                }
+            }
             app.handle()
                 .plugin(tauri_plugin_stronghold::Builder::with_argon2(&salt_path).build())?;
 
@@ -933,10 +1089,15 @@ pub fn run() {
         start_http_server,
         stop_http_server,
         get_server_info,
+        get_default_paths,
         register_broker_device,
+        apply_broker_settings,
         broker_settings_exposed,
         get_broker_defaults,
         get_stronghold_master_password,
+        reset_stronghold_vault,
+        delete_all_app_data,
+        restart_app,
         run_organization,
         stop_organization,
         run_backup
@@ -948,8 +1109,12 @@ pub fn run() {
         start_http_server,
         stop_http_server,
         get_server_info,
+        get_default_paths,
         broker_settings_exposed,
         get_stronghold_master_password,
+        reset_stronghold_vault,
+        delete_all_app_data,
+        restart_app,
         run_organization,
         stop_organization,
         run_backup

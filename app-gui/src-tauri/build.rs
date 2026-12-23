@@ -5,6 +5,16 @@ use std::path::PathBuf;
 fn main() {
     tauri_build::build();
 
+    // Rust 1.100 std references WaitOnAddress/WakeByAddress* without binding
+    // them to a DLL. stronghold-runtime pulls in windows-sys 0.36 transitively,
+    // whose import library resolves those symbols from vertdll.dll (the VBS
+    // enclave runtime), causing STATUS_ACCESS_VIOLATION on first thread park.
+    // Link synchronization.lib first so they bind to the system synch API set.
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        println!("cargo:rustc-link-lib=dylib=synchronization");
+    }
+    println!("cargo:rerun-if-changed=build.rs");
+
     let manifest_dir = PathBuf::from(env::var("CARGO_MANIFEST_DIR").unwrap());
     let build_toml = manifest_dir.join("build.toml");
 

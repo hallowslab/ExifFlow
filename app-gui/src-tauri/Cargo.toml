@@ -38,7 +38,10 @@ replicator = { package = "replicator-rs", path = "../../replicator-rs", optional
 timekeeper = { path = "../../timekeeper-rs" }
 
 [features]
-default = ["replication", "bundled"]
+# Replication is WIP and must be requested explicitly:
+#   cargo build --features replication
+# (or: npm run tauri dev -- --features replication)
+default = ["bundled"]
 bundled = ["timekeeper/bundled"]
 replication = ["dep:replicator"]
 
