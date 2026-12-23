@@ -243,7 +243,9 @@ function App() {
   useEffect(() => {
     let active = true;
     setVaultResetHandler(() => addLog(tRef.current('app.vaultReset')));
-    invoke('get_default_paths').catch(() => FALLBACK_PATHS).then((paths) => {
+
+    (async () => {
+      const paths = await invoke('get_default_paths').catch(() => FALLBACK_PATHS);
       const defaults = buildDefaultSettings(paths);
       let mergedSettings = defaults;
       try {
@@ -279,19 +281,28 @@ function App() {
       } catch (error) {
         console.error('Failed to load settings:', error);
       }
+
+      // Load vault passwords before applying settings so they are not overwritten
+      // by the settings state update (and always win over empty localStorage values).
+      const [ftpPw, httpPw] = await Promise.all([loadFtpPassword(), loadHttpPassword()]);
       if (!active) return;
-      setAppSettings(mergedSettings);
-      applySettingsToConfigs(mergedSettings);
-      if (mergedSettings.broker?.overrideDefaults) {
+      const finalSettings = {
+        ...mergedSettings,
+        ftp: { ...mergedSettings.ftp, password: ftpPw || mergedSettings.ftp.password || '' },
+        http: { ...mergedSettings.http, password: httpPw || mergedSettings.http.password || '' }
+      };
+      setAppSettings(finalSettings);
+      applySettingsToConfigs(finalSettings);
+      if (finalSettings.broker?.overrideDefaults) {
         invoke('apply_broker_settings', {
           settings: {
             override_defaults: true,
-            url: mergedSettings.broker.url || null,
-            device_name: mergedSettings.broker.deviceName || null,
-            device_key: mergedSettings.broker.deviceKey || null,
-            cert_path: mergedSettings.broker.certPath || null,
-            broker_messages: mergedSettings.broker.messages,
-            immutable_naming: mergedSettings.broker.immutableNaming
+            url: finalSettings.broker.url || null,
+            device_name: finalSettings.broker.deviceName || null,
+            device_key: finalSettings.broker.deviceKey || null,
+            cert_path: finalSettings.broker.certPath || null,
+            broker_messages: finalSettings.broker.messages,
+            immutable_naming: finalSettings.broker.immutableNaming
           }
         }).then((res) => {
           if (res?.device_key) {
@@ -302,23 +313,7 @@ function App() {
           }
         }).catch(() => { });
       }
-    });
-
-    // Load the saved FTP password from the secure vault
-    loadFtpPassword().then((pw) => {
-      if (pw) {
-        setAppSettings((prev) => ({ ...prev, ftp: { ...prev.ftp, password: pw } }));
-        setFtpConfig((prev) => ({ ...prev, password: pw }));
-      }
-    });
-
-    // Load the saved HTTP password from the secure vault
-    loadHttpPassword().then((pw) => {
-      if (pw) {
-        setAppSettings((prev) => ({ ...prev, http: { ...prev.http, password: pw } }));
-        setHttpConfig((prev) => ({ ...prev, password: pw }));
-      }
-    });
+    })();
 
     // Listen for progress updates from backend
     const unlistenOrg = listen('org-progress', (event) => {
@@ -523,12 +518,14 @@ function App() {
         ftp: ftpStored,
         http: httpStored
       }));
-      saveFtpPassword(appSettings.ftp.password).catch((e) =>
-        addLog(t('app.saveVaultFailed', { error: e }))
-      );
-      saveHttpPassword(appSettings.http.password).catch((e) =>
-        addLog(t('app.saveHttpVaultFailed', { error: e }))
-      );
+      await Promise.all([
+        saveFtpPassword(appSettings.ftp.password).catch((e) =>
+          addLog(t('app.saveVaultFailed', { error: e }))
+        ),
+        saveHttpPassword(appSettings.http.password).catch((e) =>
+          addLog(t('app.saveHttpVaultFailed', { error: e }))
+        )
+      ]);
       applySettingsToConfigs(appSettings);
       if (brokerSupported) {
         await applyBrokerSettings(appSettings.broker);
