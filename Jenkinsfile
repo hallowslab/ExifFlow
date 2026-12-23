@@ -78,6 +78,7 @@ pipeline {
                 . "$HOME/.cargo/env"
                 rustup target add x86_64-pc-windows-gnu
                 cargo install --locked cargo-xwin
+                cargo install --locked tauri-cli --version 2.12.2
 
                 cargo --version
                 gcc --version
