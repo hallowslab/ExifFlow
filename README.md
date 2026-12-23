@@ -11,6 +11,15 @@ Rather than being a single binary, ExifFlow is a **workspace of interoperating c
 * **replicator-rs** → durable replication worker (broker or static storage)
 * **app-gui** → Tauri-based desktop interface
 * **access-broker** → Optional broker gateway for replication
+
+> **Replication is experimental / WIP:** broker-based upload replication
+> (`access-broker`, `replicator-rs`, and the GUI replication features) is still
+> under active development. Both the full GUI build and the components needed
+> to deploy it (broker plus a compatible S3 storage such as Garage, or an FTP
+> server) are advanced functionality; support cannot be provided at this time.
+> Release GUI builds hide broker settings unless
+> `EXIFFLOW_EXPOSE_BROKER_SETTINGS=1` (or `--expose-broker-settings`) is set.
+
 ---
 
 ## Architecture Overview
@@ -43,7 +52,11 @@ Rather than being a single binary, ExifFlow is a **workspace of interoperating c
 
 ## Quick Start
 
-The quickest path to a working pipeline is:
+For normal use, install the ExifFlow GUI (see [`app-gui/README.md`](app-gui/README.md)):
+start the browser upload or FTP server, upload media, then organize and back it up.
+
+Replication via the broker is **experimental / WIP** and requires deploying the
+broker and a compatible storage target yourself:
 
 1. **Start the broker** (authorization gateway + dashboard)
 2. **Start rftps** (FTP/FTPS server + optional replication client), or use the GUI
@@ -59,7 +72,7 @@ Each component has a dedicated setup section in its own README:
 | recv (Rust) | [`recv/README.md`](recv/README.md) | build, HTTP upload, QR pairing, record store |
 | app-gui (Tauri) | [`app-gui/README.md`](app-gui/README.md) | dev mode, build, FTP + HTTP upload + broker settings |
 
-### End-to-end replication setup (3 components)
+### End-to-end replication setup (experimental / WIP)
 
 **1. Access Broker - the authorization gateway**
 
@@ -167,11 +180,12 @@ contract with replicator-rs.
 
 ---
 
-### 5. replicator-rs (Replication Worker)
+### 5. replicator-rs (Replication Worker - experimental)
 
 Durable replication worker. Reads the record store written by rftps and recv and
 replays uploads to remote storage, either broker-backed (zero-trust, credentials
-issued by the Access Broker) or with a static S3/FTPS config.
+issued by the Access Broker) or with a static S3/FTPS config. This component is
+still WIP and experimental.
 
 **Repository:** [https://github.com/hallowslab/replicator-rs](https://github.com/hallowslab/replicator-rs)
 **Workspace Path:** `./replicator-rs`

@@ -1,8 +1,14 @@
 # ExifFlow GUI (Tauri + React + Vite)
 
 Desktop interface for the ExifFlow pipeline: serves browser (HTTP) and FTP/FTPS
-uploads, organizes media by EXIF date, and replicates uploads through the
-ExifFlow Access Broker.
+uploads, organizes media by EXIF date, and backs it up. Broker-based upload
+replication is available as experimental / WIP functionality (see below).
+
+> **Replication is experimental / WIP:** release builds hide Broker Settings
+> unless `EXIFFLOW_EXPOSE_BROKER_SETTINGS=1` (or `--expose-broker-settings`) is
+> set. It is advanced functionality for users able to deploy the broker plus a
+> compatible S3 storage such as Garage or an FTP server; support cannot be
+> provided at this time.
 
 ## Prerequisites
 
@@ -52,7 +58,12 @@ In **FTP** tab: pick a storage directory, port, and user, then **START SERVER**.
 A password is auto-generated and shown in the panel; FTPS is enabled by
 default (embedded self-signed certs). Uploads land in the storage directory.
 
-### 3. Replication via the Broker
+### 3. Replication via the Broker (experimental / WIP)
+
+> Experimental: broker settings are hidden in release builds unless
+> `EXIFFLOW_EXPOSE_BROKER_SETTINGS=1` (or `--expose-broker-settings`) is set.
+> Requires deploying the broker and a compatible S3 storage (e.g. Garage) or FTP
+> server; support cannot be provided at this time.
 
 Replication offloads FTP/FTPS target credentials to the broker gateway, so
 nothing sensitive sits on the client.
