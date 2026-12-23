@@ -279,6 +279,17 @@ npm run tauri dev
 
 ---
 
+## Troubleshooting
+
+### Blank white/black window on tab switch (Windows)
+
+RivaTuner Statistics Server (MSI Afterburner) injects `RTSSHooks64.dll` into
+WebView2 (`msedgewebview2.exe`), which can crash the UI and leave the window
+blank. ExifFlow shows a native warning dialog when RTSS is detected; close RTSS
+or add `exifflow.exe` / `msedgewebview2.exe` to its exclusion list.
+
+---
+
 ## Build Features Summary
 
 | Component     | Feature             | Effect                   |

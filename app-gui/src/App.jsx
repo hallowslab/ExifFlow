@@ -13,7 +13,7 @@ import {
   Trash2,
   Upload
 } from 'lucide-react';
-import { open, confirm } from '@tauri-apps/plugin-dialog';
+import { open, confirm, message } from '@tauri-apps/plugin-dialog';
 import FtpPanel from './components/panels/FtpPanel';
 import HttpPanel from './components/panels/HttpPanel';
 import OrganizePanel from './components/panels/OrganizePanel';
@@ -374,6 +374,14 @@ function App() {
 
     // Program version, shown in the sidebar footer
     getVersion().then(setAppVersion).catch(() => { });
+
+    invoke('detect_rtss').then(async (detected) => {
+      if (detected) {
+        const text = tRef.current('app.rtssWarning');
+        addLog(text);
+        await message(text, { title: 'ExifFlow', kind: 'warning' }).catch(() => { });
+      }
+    }).catch(() => { });
 
     // Get initial server address + capability flags
     invoke('get_server_info').then(res => {

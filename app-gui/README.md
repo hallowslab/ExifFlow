@@ -92,6 +92,20 @@ Optional toggles in the same section:
 | `run_organization` / `stop_organization` | Run/stop the EXIF organizer |
 | `run_backup` | Run a deduplicated backup |
 
+## Troubleshooting
+
+### Blank white/black window on tab switch (Windows)
+
+RivaTuner Statistics Server (part of MSI Afterburner) injects `RTSSHooks64.dll`
+into `msedgewebview2.exe`, which can crash the WebView2 browser process and
+leave the ExifFlow window blank. ExifFlow detects RTSS at startup and shows a
+native warning dialog. To fix it, close RTSS/MSI Afterburner or add `exifflow.exe`
+and/or `msedgewebview2.exe` to RTSS's exclusion list.
+
+As a temporary workaround, `--disable-gpu` avoids the RTSS hook path (launch
+with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--disable-gpu` when supported, or
+set `app.windows[].additionalBrowserArgs` in `tauri.conf.json`).
+
 ## Settings storage
 
 Settings (including broker config) persist in WebView `localStorage` under the

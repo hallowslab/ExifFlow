@@ -64,6 +64,7 @@ const en = {
 
   'app.settingsSaved': 'Settings saved and applied',
   'app.settingsReset': 'Settings reset to defaults',
+  'app.rtssWarning': 'RivaTuner Statistics Server / MSI Afterburner overlay detected. It can crash the app view and leave it blank. Close RTSS or add ExifFlow to its exclusion list.',
   'app.saveSettingsFailed': 'Failed to save settings: {error}',
   'app.saveVaultFailed': 'Failed to save password to vault: {error}',
   'app.saveHttpVaultFailed': 'Failed to save HTTP password to vault: {error}',

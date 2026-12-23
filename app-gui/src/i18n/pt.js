@@ -64,6 +64,7 @@ const pt = {
 
   'app.settingsSaved': 'Definições guardadas e aplicadas',
   'app.settingsReset': 'Definições reiniciadas para os valores predefinidos',
+  'app.rtssWarning': 'RivaTuner Statistics Server / MSI Afterburner detetado. Pode provocar o fecho da interface e deixá-la em branco. Feche o RTSS ou adicione o ExifFlow à lista de exclusões.',
   'app.saveSettingsFailed': 'Falha ao guardar as definições: {error}',
   'app.saveVaultFailed': 'Falha ao guardar a palavra-passe no cofre: {error}',
   'app.saveHttpVaultFailed': 'Falha ao guardar a palavra-passe HTTP no cofre: {error}',

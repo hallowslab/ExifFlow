@@ -649,6 +649,34 @@ async fn get_server_info() -> Result<StartFtpResponse, String> {
     })
 }
 
+/// Detect RivaTuner Statistics Server / MSI Afterburner overlay, which hooks
+/// WebView2 and can crash its browser process (blank white/black window).
+#[tauri::command]
+fn detect_rtss() -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let Ok(output) = std::process::Command::new("tasklist")
+            .args(["/FO", "CSV", "/NH"])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+        else {
+            return false;
+        };
+        let text = String::from_utf8_lossy(&output.stdout).to_lowercase();
+        text.lines().any(|line| {
+            line.contains("\"rtss.exe\"")
+                || line.contains("\"rtsshooksloader64.exe\"")
+                || line.contains("\"rtsshooksloader.exe\"")
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 #[derive(Serialize)]
 struct DefaultPathsResponse {
     upload: String,
@@ -1090,6 +1118,7 @@ pub fn run() {
         stop_http_server,
         get_server_info,
         get_default_paths,
+        detect_rtss,
         register_broker_device,
         apply_broker_settings,
         broker_settings_exposed,
@@ -1110,6 +1139,7 @@ pub fn run() {
         stop_http_server,
         get_server_info,
         get_default_paths,
+        detect_rtss,
         broker_settings_exposed,
         get_stronghold_master_password,
         reset_stronghold_vault,
