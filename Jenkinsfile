@@ -85,6 +85,30 @@ pipeline {
             }
         }
 
+        stage('Prepare libsodium (Windows)') {
+            steps {
+                sh '''
+                set -e
+
+                # libsodium-sys-stable tries to build libsodium from source with
+                # clang-cl when cross-compiling to windows-msvc and fails. Use the
+                # official precompiled MSVC static library instead.
+                mkdir -p .cache/libsodium-msvc
+                if [ ! -f .cache/libsodium-msvc/libsodium.lib ]; then
+                    curl -fsSL -o .cache/libsodium-1.0.22-stable-msvc.zip \
+                        https://download.libsodium.org/libsodium/releases/libsodium-1.0.22-stable-msvc.zip
+                    if command -v unzip >/dev/null 2>&1; then
+                        unzip -j -o .cache/libsodium-1.0.22-stable-msvc.zip \
+                            'libsodium/x64/Release/v143/static/libsodium.lib' \
+                            -d .cache/libsodium-msvc
+                    else
+                        python3 -c "import zipfile; z=zipfile.ZipFile('.cache/libsodium-1.0.22-stable-msvc.zip'); open('.cache/libsodium-msvc/libsodium.lib','wb').write(z.read('libsodium/x64/Release/v143/static/libsodium.lib'))"
+                    fi
+                fi
+                '''
+            }
+        }
+
         stage('Generate Certs (rftps + app-gui)') {
             steps {
                 sh '''
@@ -226,6 +250,7 @@ pipeline {
                     . "$HOME/.cargo/env"
 
                     export CARGO_TARGET_DIR="$WINDOWS_DIR"
+                    export SODIUM_LIB_DIR="$WORKSPACE/.cache/libsodium-msvc"
 
                     rm -rf "app-gui/src-tauri/$CARGO_TARGET_DIR/$WINDOWS_TARGET/release/bundle"
 
@@ -271,6 +296,7 @@ pipeline {
                     . "$HOME/.cargo/env"
 
                     export CARGO_TARGET_DIR="$WINDOWS_PLAIN_DIR"
+                    export SODIUM_LIB_DIR="$WORKSPACE/.cache/libsodium-msvc"
 
                     rm -rf "app-gui/src-tauri/$CARGO_TARGET_DIR/$WINDOWS_TARGET/release/bundle"
 
